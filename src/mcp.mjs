@@ -1,15 +1,19 @@
 /**
  * Zero-dependency JSON-RPC 2.0 Stdio MCP Server for @moni73/sharp-poly-cli
  *
- * Exposes 8 Polymarket tools with dynamic Sharp Builder Code attribution:
- *   1. sharp_scan_whales
- *   2. sharp_scan_clusters
- *   3. sharp_scan_uma_disputes
- *   4. sharp_orderbook_sizing
- *   5. sharp_build_clob_v2_order
- *   6. sharp_top_whales
- *   7. sharp_mirror_wallet
- *   8. sharp_perps_funding
+ * Exposes all 11 Polymarket tools (matching https://sharp.monis.dpdns.org/mcp v2.4.0)
+ * with dynamic Sharp Builder Code attribution:
+ *   1. get_sharp_signals
+ *   2. get_pro_signals
+ *   3. get_uma_disputes
+ *   4. sharp_scan_whales
+ *   5. sharp_scan_clusters
+ *   6. sharp_scan_uma_disputes
+ *   7. sharp_orderbook_sizing
+ *   8. sharp_build_clob_v2_order
+ *   9. sharp_top_whales
+ *  10. sharp_mirror_wallet
+ *  11. sharp_perps_funding
  */
 import {
   CLOB_API,
@@ -21,6 +25,8 @@ import {
   fetchPolymarketPerps,
   fetchRecentTrades,
   fetchSharpBuilderConfig,
+  fetchSharpProSignals,
+  fetchSharpSignals,
   fetchTopWhales,
   fetchUmaDisputes,
   fetchWalletPositions,
@@ -31,7 +37,7 @@ import {
 
 export const MCP_SERVER_INFO = Object.freeze({
   name: "sharp-polymarket",
-  version: "1.3.0"
+  version: "1.4.0"
 });
 
 export const CLOB_V2_EIP712_TYPES = Object.freeze({
@@ -51,6 +57,72 @@ export const CLOB_V2_EIP712_TYPES = Object.freeze({
 });
 
 export const MCP_TOOLS = [
+  {
+    name: "get_sharp_signals",
+    description:
+      "Free preview of the Sharp prediction-market feed: top 8 sharp-move and whale-cluster signals. Wallet addresses are masked.",
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        limit: { type: "integer", minimum: 1, maximum: 8, default: 8, description: "Number of headline signals to return (max 8)." }
+      },
+      additionalProperties: false
+    }
+  },
+  {
+    name: "get_pro_signals",
+    description:
+      "Full Sharp Pro feed: up to 50 signals, full wallet addresses, cluster breakdowns, and minUsd/minScore/query filters. Requires a Sharp Pro key.",
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        limit: { type: "integer", minimum: 1, maximum: 50, description: "Number of Pro signals to return (1-50)." },
+        minUsd: { type: "number", minimum: 0, description: "Minimum signal notional in USD." },
+        minScore: { type: "number", minimum: 0, maximum: 100, description: "Minimum Sharp conviction score (0-100)." },
+        query: { type: "string", description: "Optional market title/slug substring filter." },
+        kind: { type: "string", enum: ["trade", "cluster"], description: "Signal kind filter." },
+        flag: {
+          type: "string",
+          enum: ["CONVICTION_WHALE", "LIQUIDITY_SHOCK", "WALLET_CLUSTER", "LONGSHOT_SNIPE", "NEAR_EXPIRY_SWEEP", "WHALE_TRADE"],
+          description: "Optional Sharp signal flag filter."
+        },
+        apiKey: { type: "string", description: "Sharp Pro key (or set SHARP_PRO_API_KEY env var)." }
+      },
+      additionalProperties: false
+    }
+  },
+  {
+    name: "get_uma_disputes",
+    description:
+      "Free OracleWatch feed: live Polymarket UMA optimistic-oracle disputes and proposed resolutions, ranked by disputeScore with challenge spread, dispute rounds, YES/NO odds, volume, liquidity, UMA bond, and flags.",
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        status: { type: "string", enum: ["all", "disputed", "proposed"], default: "all", description: "Filter by UMA resolution status." },
+        limit: { type: "integer", minimum: 1, maximum: 20, default: 8, description: "Number of OracleWatch opportunities to return (max 20)." },
+        min_volume: { type: "number", minimum: 0, default: 0, description: "Minimum market volume in USD." }
+      },
+      additionalProperties: false
+    }
+  },
   {
     name: "sharp_scan_whales",
     description:
@@ -289,7 +361,7 @@ export async function handleMcpMessage(message, { fetchImpl = globalThis.fetch }
       capabilities: { tools: { listChanged: false } },
       serverInfo: MCP_SERVER_INFO,
       instructions:
-        "Sharp Polymarket MCP provides live whale prints (sharp_scan_whales), top weekly whales leaderboard (sharp_top_whales), live wallet position mirroring (sharp_mirror_wallet), multi-wallet convergence clusters (sharp_scan_clusters), UMA Optimistic Oracle disputes (sharp_scan_uma_disputes), CLOB V2 orderbook EV/Quarter-Kelly sizing (sharp_orderbook_sizing), and unsigned non-custodial CLOB V2 EIP-712 order payloads with Sharp builderCode attribution (sharp_build_clob_v2_order)."
+        "Sharp Polymarket MCP (11 tools, parity with sharp.monis.dpdns.org/mcp v2.4.0) provides Sharp signal feeds (get_sharp_signals, get_pro_signals), live whale prints (sharp_scan_whales), top whales leaderboard (sharp_top_whales), live wallet position mirroring (sharp_mirror_wallet), multi-wallet convergence clusters (sharp_scan_clusters), UMA Optimistic Oracle disputes (get_uma_disputes, sharp_scan_uma_disputes), Polymarket Perps funding & OI across 89 markets (sharp_perps_funding), CLOB V2 orderbook EV/Quarter-Kelly sizing (sharp_orderbook_sizing), and unsigned non-custodial CLOB V2 EIP-712 order payloads with Sharp builderCode attribution (sharp_build_clob_v2_order)."
     });
   }
   if (method === "ping") return rpcOk(id, {});
@@ -300,6 +372,71 @@ export async function handleMcpMessage(message, { fetchImpl = globalThis.fetch }
     const args = params?.arguments && typeof params.arguments === "object" ? params.arguments : {};
 
     try {
+      if (name === "get_sharp_signals") {
+        const limit = clampInt(args.limit, 8, 1, 8);
+        const [feed, builder] = await Promise.all([
+          fetchSharpSignals({ limit, fetchImpl }),
+          fetchSharpBuilderConfig({ fetchImpl })
+        ]);
+        return rpcOk(id, toolResult({ ok: true, ...feed, builder }));
+      }
+
+      if (name === "get_pro_signals") {
+        const apiKey = String(args.apiKey || process.env.SHARP_PRO_API_KEY || "").trim();
+        if (!apiKey) {
+          return rpcErr(
+            id,
+            -32001,
+            "A Sharp Pro key is required (arguments.apiKey or SHARP_PRO_API_KEY env var). Use get_sharp_signals or sharp_scan_whales for free live signals."
+          );
+        }
+        const data = await fetchSharpProSignals({
+          limit: clampInt(args.limit, 25, 1, 50),
+          minUsd: args.minUsd,
+          minScore: args.minScore,
+          query: args.query,
+          kind: args.kind,
+          flag: args.flag,
+          apiKey,
+          fetchImpl
+        });
+        return rpcOk(id, toolResult({ ok: true, ...data }));
+      }
+
+      if (name === "get_uma_disputes") {
+        const status = String(args.status || "all").toLowerCase();
+        if (!["all", "disputed", "proposed"].includes(status)) {
+          return rpcErr(id, -32602, "status must be one of: all, disputed, proposed.");
+        }
+        const limit = clampInt(args.limit, 8, 1, 20);
+        const minVolume = Math.max(0, toNum(args.min_volume ?? 0));
+        const [uma, builder] = await Promise.all([
+          fetchUmaDisputes({ status, limit: 30, fetchImpl }),
+          fetchSharpBuilderConfig({ fetchImpl })
+        ]);
+        const rows = Array.isArray(uma) ? uma : Array.isArray(uma?.opportunities) ? uma.opportunities : [];
+        const opportunities = rows
+          .filter((m) => Number(m.volumeUsd || 0) >= minVolume)
+          .slice(0, limit);
+        return rpcOk(
+          id,
+          toolResult({
+            ok: true,
+            tier: "free",
+            count: opportunities.length,
+            summary: {
+              disputed: rows.filter((m) => m.status === "disputed").length,
+              proposed: rows.filter((m) => m.status === "proposed").length,
+              returned: opportunities.length,
+              available: rows.length
+            },
+            filters: { status, limit, min_volume: minVolume },
+            opportunities,
+            builder
+          })
+        );
+      }
+
       if (name === "sharp_top_whales") {
         const timePeriod = String(args.time_period || "week").toLowerCase();
         if (!["day", "week", "month", "all"].includes(timePeriod)) {

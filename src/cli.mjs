@@ -42,6 +42,7 @@ COMMANDS
 
   perps      Live Polymarket Perps funding rates, OI & L/S counts (89 markets: Pre-IPO, GPU/commodity, equity, index, crypto)
              Options: --category <all|pre_ipo|crypto|equity|commodity|index> --sort <apr|oi> --symbol <sym> --limit <15> --watch <sec> --json
+             Single market: sharp-poly perps --symbol OPENAI-USD
 
   book       Live CLOB V2 orderbook depth, VWAP slippage & optional EV/Kelly calculator
              Usage: sharp-poly book <tokenId|slug> [--outcome Yes] [--usd 100] [--side BUY|SELL] [--prob 0.65] [--json]
@@ -52,7 +53,7 @@ COMMANDS
 
   builder    Show live Sharp Builder Attribution status, transparent fee schedule (15/5 bps), and CLOB V2 contracts
 
-  mcp        Run zero-dependency JSON-RPC 2.0 stdio MCP server (8 Polymarket tools for Claude, Cursor, VS Code)
+  mcp        Run zero-dependency JSON-RPC 2.0 stdio MCP server (11 Polymarket tools for Claude, Cursor, VS Code)
 
 EXAMPLES
   npx @moni73/sharp-poly-cli whales --min-usd 5000 --limit 10
@@ -60,6 +61,7 @@ EXAMPLES
   npx @moni73/sharp-poly-cli mirror 0xad5353afe30c2da57709e2704ef3ccdcf67eef24
   npx @moni73/sharp-poly-cli clusters --min-wallets 3
   npx @moni73/sharp-poly-cli uma --status disputed
+  npx @moni73/sharp-poly-cli perps --symbol OPENAI-USD
   npx @moni73/sharp-poly-cli perps --category pre_ipo --limit 10
   npx @moni73/sharp-poly-cli book <tokenId> --usd 250 --prob 0.62
   npx @moni73/sharp-poly-cli trade --slug <market-slug> --side BUY --price 0.52 --usd 25
@@ -126,24 +128,62 @@ function fmtPrice(p) {
   return `$${v.toFixed(4)}`;
 }
 
-async function cmdPerps(flags, io) {
+function fmtBaseAmount(n) {
+  const v = Number(n || 0);
+  if (!Number.isFinite(v)) return "0";
+  if (Math.abs(v) >= 1000) return v.toLocaleString("en-US", { maximumFractionDigits: 2 });
+  if (Math.abs(v) >= 1) return v.toFixed(2);
+  return v.toFixed(4);
+}
+
+async function cmdPerps(positionals, flags, io) {
   const category = String(flags.category || "all").toLowerCase();
   const sort = String(flags.sort || "apr").toLowerCase();
-  const symbol = String(flags.symbol || "").trim();
+  const rawSymbol = flags.symbol === true ? "" : String(flags.symbol || positionals[0] || "").trim();
   const limit = Number(flags.limit ?? 15);
-  const data = await fetchPolymarketPerps({ category, sort, symbol, limit });
+  const data = await fetchPolymarketPerps({ category, sort, symbol: rawSymbol, limit });
   if (flags.json) {
     io.log(JSON.stringify({ ok: true, ...data }, null, 2));
     return;
   }
+  if (!data.markets.length) {
+    io.log(
+      rawSymbol
+        ? `No Polymarket Perps market matched "${rawSymbol}". Browse all 89 markets: https://sharp.monis.dpdns.org/perps`
+        : "No Polymarket Perps markets matched the current filter."
+    );
+    return;
+  }
+
+  if (rawSymbol && data.markets.length === 1) {
+    const m = data.markets[0];
+    const sym = String(m.symbol || m.displaySymbol || rawSymbol).toUpperCase();
+    const base = String(m.baseAsset || sym.split("-")[0] || "").toUpperCase();
+    const cat = String(m.category || "other").toLowerCase();
+    const rate1hPct = Number(m.fundingRate1h || 0) * 100;
+    const rate1hStr = `${rate1hPct >= 0 ? "+" : ""}${rate1hPct.toFixed(4)}%`;
+    const apr = Number(m.fundingAprPct || 0);
+    const aprStr = `${apr >= 0 ? "+" : ""}${apr.toFixed(2)}%`;
+    const sharpUrl = m.sharpUrl || `https://sharp.monis.dpdns.org/perps/${encodeURIComponent(sym)}`;
+    const crossVenueUrl = m.crossVenueUrl || `https://funding.monis.dpdns.org/funding/${encodeURIComponent(base)}`;
+    const levStr = m.maxLeverage ? `, max ${m.maxLeverage}x` : "";
+    io.log(`POLYMARKET PERP · ${sym} (${cat.toUpperCase()})`);
+    io.log(`Symbol:        ${sym} (base: ${base}${levStr}, ${m.fundingInterval || "1h"} funding)`);
+    io.log(`Category:      ${cat}`);
+    io.log(`Mark Price:    ${fmtPrice(m.markPrice)} (index ${fmtPrice(m.indexPrice)}, last ${fmtPrice(m.lastPrice)})`);
+    io.log(`1h Funding:    ${rate1hStr}`);
+    io.log(`Annualized:    ${aprStr} APR`);
+    io.log(`Open Interest: ${usd(m.oiUsd)} (${fmtBaseAmount(m.openInterestBase)} ${base})`);
+    io.log(`Long / Short:  ${m.longCount ?? 0} Long / ${m.shortCount ?? 0} Short traders`);
+    io.log(`Sharp Web:     ${sharpUrl}`);
+    io.log(`Cross-Venue:   ${crossVenueUrl}`);
+    return;
+  }
+
   const totalOi = usd(data.stats?.totalOiUsd || 0);
   io.log(
     `POLYMARKET PERPS · ${data.count}/${data.totalMarkets} markets (cat=${data.category}, sort=${data.sort}, total OI=${totalOi})\n`
   );
-  if (!data.markets.length) {
-    io.log("No Polymarket Perps markets matched the current filter.");
-    return;
-  }
   io.log(
     `${"SYMBOL".padEnd(14)} ${"CATEGORY".padEnd(10)} ${"MARK".padStart(10)} ${"OI USD".padStart(10)} ${"L/S".padStart(9)} ${"1H RATE".padStart(10)} ${"APR".padStart(9)}`
   );
@@ -156,6 +196,15 @@ async function cmdPerps(flags, io) {
     io.log(
       `${trunc(m.symbol, 14).padEnd(14)} ${trunc(m.category, 10).padEnd(10)} ${fmtPrice(m.markPrice).padStart(10)} ${usd(m.oiUsd).padStart(10)} ${ls.padStart(9)} ${rate1hStr.padStart(10)} ${aprStr.padStart(9)}`
     );
+  }
+  if (rawSymbol && data.markets[0]) {
+    const top = data.markets[0];
+    io.log(
+      `\nTop match: ${top.sharpUrl || `https://sharp.monis.dpdns.org/perps/${encodeURIComponent(top.symbol)}`}  |  Cross-Venue: ${top.crossVenueUrl || `https://funding.monis.dpdns.org/funding/${encodeURIComponent(top.baseAsset || top.symbol.split("-")[0])}`}`
+    );
+  } else {
+    const sampleSym = data.markets[0]?.symbol || "OPENAI-USD";
+    io.log(`\nInspect single market: sharp-poly perps --symbol ${sampleSym}  |  Web: https://sharp.monis.dpdns.org/perps`);
   }
 }
 
@@ -403,7 +452,7 @@ export async function runCli(argv, io = console) {
     else if (command === "mirror") await cmdMirror(positionals, flags, io);
     else if (command === "clusters") await cmdClusters(flags, io);
     else if (command === "uma") await cmdUma(flags, io);
-    else if (command === "perps") await cmdPerps(flags, io);
+    else if (command === "perps") await cmdPerps(positionals, flags, io);
     else if (command === "book") await cmdBook(positionals, flags, io);
     else if (command === "trade") await cmdTrade(flags, io);
     else if (command === "builder") await cmdBuilder(flags, io);

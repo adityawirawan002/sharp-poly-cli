@@ -186,11 +186,34 @@ test("parseArgs and CLI help output work cleanly", async () => {
   assert.match(lines.join("\n"), /sharp-poly mcp|mcp\s+Run zero-dependency/);
 });
 
-test("MCP stdio server exposes all 8 Polymarket tools and executes them with dynamic builder config", async () => {
+test("MCP stdio server exposes all 11 Polymarket tools and executes them with dynamic builder config", async () => {
   const activeCode = "0xa5fb30003b1d2a747f6bfe19a75976b0ef9641641d351e20ee205c81adad1a88";
   const now = Math.floor(Date.now() / 1000);
   const mockFetch = async (url) => {
     const u = String(url);
+    if (u.includes("/api/signals")) {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          tier: "free",
+          count: 1,
+          stats: { tradesScanned: 500, signals: 1 },
+          signals: [{ id: "sig-1", kind: "trade", title: "Test Signal", notionalUsd: 5000 }]
+        }),
+        { status: 200 }
+      );
+    }
+    if (u.includes("/api/pro/signals")) {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          tier: "pro",
+          count: 1,
+          signals: [{ id: "pro-1", kind: "cluster", title: "Pro Signal", notionalUsd: 12000 }]
+        }),
+        { status: 200 }
+      );
+    }
     if (u.includes("/api/builder/config")) {
       return new Response(
         JSON.stringify({
@@ -366,16 +389,19 @@ test("MCP stdio server exposes all 8 Polymarket tools and executes them with dyn
 
   const init = await handleMcpMessage({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }, { fetchImpl: mockFetch });
   assert.equal(init.result.protocolVersion, "2025-03-26");
-  assert.equal(init.result.serverInfo.version, "1.3.0");
+  assert.equal(init.result.serverInfo.version, "1.4.0");
 
   const notif = await handleMcpMessage({ jsonrpc: "2.0", method: "notifications/initialized" }, { fetchImpl: mockFetch });
   assert.equal(notif, null);
 
   const list = await handleMcpMessage({ jsonrpc: "2.0", id: 2, method: "tools/list" }, { fetchImpl: mockFetch });
-  assert.equal(list.result.tools.length, 8);
+  assert.equal(list.result.tools.length, 11);
   assert.deepEqual(
     list.result.tools.map((t) => t.name),
     [
+      "get_sharp_signals",
+      "get_pro_signals",
+      "get_uma_disputes",
       "sharp_scan_whales",
       "sharp_scan_clusters",
       "sharp_scan_uma_disputes",
@@ -386,7 +412,34 @@ test("MCP stdio server exposes all 8 Polymarket tools and executes them with dyn
       "sharp_perps_funding"
     ]
   );
-  assert.equal(MCP_TOOLS.length, 8);
+  assert.equal(MCP_TOOLS.length, 11);
+
+  const freeSignals = await handleMcpMessage(
+    { jsonrpc: "2.0", id: 21, method: "tools/call", params: { name: "get_sharp_signals", arguments: { limit: 4 } } },
+    { fetchImpl: mockFetch }
+  );
+  assert.equal(freeSignals.result.structuredContent.ok, true);
+  assert.equal(freeSignals.result.structuredContent.count, 1);
+
+  const proDenied = await handleMcpMessage(
+    { jsonrpc: "2.0", id: 22, method: "tools/call", params: { name: "get_pro_signals", arguments: { limit: 5 } } },
+    { fetchImpl: mockFetch }
+  );
+  assert.equal(proDenied.error.code, -32001);
+
+  const proOk = await handleMcpMessage(
+    { jsonrpc: "2.0", id: 23, method: "tools/call", params: { name: "get_pro_signals", arguments: { limit: 5, apiKey: "sharp_test_key" } } },
+    { fetchImpl: mockFetch }
+  );
+  assert.equal(proOk.result.structuredContent.tier, "pro");
+  assert.equal(proOk.result.structuredContent.count, 1);
+
+  const umaFree = await handleMcpMessage(
+    { jsonrpc: "2.0", id: 24, method: "tools/call", params: { name: "get_uma_disputes", arguments: { status: "disputed", limit: 5 } } },
+    { fetchImpl: mockFetch }
+  );
+  assert.equal(umaFree.result.structuredContent.tier, "free");
+  assert.equal(umaFree.result.structuredContent.count, 1);
 
   const whales = await handleMcpMessage(
     { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "sharp_scan_whales", arguments: { min_usd: 2500, limit: 5 } } },
@@ -498,13 +551,13 @@ test("MCP stdio server exposes all 8 Polymarket tools and executes them with dyn
   const lines = collected.trim().split("\n").map((l) => JSON.parse(l));
   assert.equal(lines.length, 2);
   assert.equal(lines[0].id, 10);
-  assert.equal(lines[1].result.tools.length, 8);
+  assert.equal(lines[1].result.tools.length, 11);
 });
 
 test("fetchPolymarketPerps falls back to direct Polymarket Perpetuals v1 API when FundingRadar is unavailable", async () => {
   const fallbackFetch = async (url) => {
     const u = String(url);
-    if (u.includes("funding.monis.dpdns.org")) {
+    if (u.includes("funding.monis.dpdns.org") || u.includes("sharp.monis.dpdns.org/api/perps")) {
       return new Response("upstream unavailable", { status: 503 });
     }
     if (u.includes("/v1/info/instruments")) {
@@ -539,5 +592,132 @@ test("fetchPolymarketPerps falls back to direct Polymarket Perpetuals v1 API whe
   const byOiPreIpo = await fetchPolymarketPerps({ category: "pre_ipo", sort: "oi", symbol: "open", fetchImpl: fallbackFetch });
   assert.equal(byOiPreIpo.count, 1);
   assert.equal(byOiPreIpo.markets[0].symbol, "OPENAI-USD");
+  assert.equal(byOiPreIpo.markets[0].sharpUrl, "https://sharp.monis.dpdns.org/perps/OPENAI-USD");
+  assert.equal(byOiPreIpo.markets[0].crossVenueUrl, "https://funding.monis.dpdns.org/funding/OPENAI");
   assert.equal(byOiPreIpo.stats.totalOiUsd, 650000);
 });
+
+test("CLI perps --symbol renders crisp single-market summary (case-insensitive) and JSON links", async () => {
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    if (String(url).includes("/api/polymarket-perps")) {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          venue: "polymarket_perps",
+          venueLabel: "Polymarket Perps",
+          fundingInterval: "1h",
+          totalMarkets: 89,
+          count: 3,
+          stats: { totalMarkets: 89, totalOiUsd: 35000000 },
+          markets: [
+            {
+              symbol: "OPENAI-USD",
+              displaySymbol: "OPENAI-USD",
+              baseAsset: "OPENAI",
+              category: "pre_ipo",
+              markPrice: 1495.7,
+              indexPrice: 1493.37,
+              lastPrice: 1493.5,
+              openInterestBase: 377.27,
+              oiUsd: 564287.06,
+              longCount: 117,
+              shortCount: 89,
+              fundingRate1h: 0.00000625,
+              fundingAprPct: 5.48,
+              fundingInterval: "1h",
+              maxLeverage: 10
+            },
+            {
+              symbol: "H100-USD",
+              displaySymbol: "H100-USD",
+              baseAsset: "H100",
+              category: "commodity",
+              markPrice: 2.65,
+              indexPrice: 2.68,
+              lastPrice: 2.64,
+              openInterestBase: 18566.4,
+              oiUsd: 49126.77,
+              longCount: 35,
+              shortCount: 26,
+              fundingRate1h: -0.00071804,
+              fundingAprPct: -629,
+              fundingInterval: "1h",
+              maxLeverage: 3
+            },
+            {
+              symbol: "BTC-USD",
+              displaySymbol: "BTC-USD",
+              baseAsset: "BTC",
+              category: "crypto",
+              markPrice: 95000,
+              indexPrice: 94990,
+              lastPrice: 95010,
+              openInterestBase: 50,
+              oiUsd: 4750000,
+              longCount: 410,
+              shortCount: 220,
+              fundingRate1h: 0.000012,
+              fundingAprPct: 10.51,
+              fundingInterval: "1h",
+              maxLeverage: 20
+            }
+          ]
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response("not found", { status: 404 });
+  };
+  try {
+    const outLower = [];
+    await runCli(["perps", "--symbol", "openai-usd"], { log: (s) => outLower.push(s) });
+    const text = outLower.join("\n");
+    assert.match(text, /POLYMARKET PERP · OPENAI-USD \(PRE_IPO\)/);
+    assert.match(text, /Category:\s+pre_ipo/);
+    assert.match(text, /Mark Price:\s+\$1,495\.70/);
+    assert.match(text, /1h Funding:\s+\+0\.0006%/);
+    assert.match(text, /Annualized:\s+\+5\.48% APR/);
+    assert.match(text, /Open Interest:\s+\$564\.3k/);
+    assert.match(text, /Long \/ Short:\s+117 Long \/ 89 Short/);
+    assert.match(text, /Sharp Web:\s+https:\/\/sharp\.monis\.dpdns\.org\/perps\/OPENAI-USD/);
+    assert.match(text, /Cross-Venue:\s+https:\/\/funding\.monis\.dpdns\.org\/funding\/OPENAI/);
+
+    const outH100 = [];
+    await runCli(["perps", "--symbol", "H100-USD"], { log: (s) => outH100.push(s) });
+    assert.match(outH100.join("\n"), /https:\/\/sharp\.monis\.dpdns\.org\/perps\/H100-USD/);
+    assert.match(outH100.join("\n"), /https:\/\/funding\.monis\.dpdns\.org\/funding\/H100/);
+
+    const outJson = [];
+    await runCli(["perps", "--symbol", "BTC-USD", "--json"], { log: (s) => outJson.push(s) });
+    const parsed = JSON.parse(outJson.join("\n"));
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.count, 1);
+    assert.equal(parsed.markets[0].symbol, "BTC-USD");
+    assert.equal(parsed.markets[0].sharpUrl, "https://sharp.monis.dpdns.org/perps/BTC-USD");
+    assert.equal(parsed.markets[0].crossVenueUrl, "https://funding.monis.dpdns.org/funding/BTC");
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test(
+  "live smoke: perps --symbol OPENAI-USD returns live single-market summary and valid JSON",
+  { skip: process.env.SKIP_LIVE === "1" },
+  async () => {
+    const lines = [];
+    const code = await runCli(["perps", "--symbol", "OPENAI-USD"], { log: (s) => lines.push(s) });
+    assert.equal(code, 0);
+    const text = lines.join("\n");
+    assert.match(text, /OPENAI-USD/);
+    assert.match(text, /https:\/\/sharp\.monis\.dpdns\.org\/perps\/OPENAI-USD/);
+    assert.match(text, /https:\/\/funding\.monis\.dpdns\.org\/funding\/OPENAI/);
+
+    const jsonLines = [];
+    await runCli(["perps", "--symbol", "OPENAI-USD", "--json"], { log: (s) => jsonLines.push(s) });
+    const payload = JSON.parse(jsonLines.join("\n"));
+    assert.equal(payload.ok, true);
+    assert.equal(payload.count, 1);
+    assert.equal(payload.markets[0].symbol, "OPENAI-USD");
+  }
+);

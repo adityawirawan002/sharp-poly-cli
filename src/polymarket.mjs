@@ -28,13 +28,14 @@ export const DATA_API_POSITIONS = "https://data-api.polymarket.com/v2/positions"
 export const GAMMA_API_MARKETS = "https://gamma-api.polymarket.com/markets";
 export const CLOB_API = "https://clob.polymarket.com";
 export const SHARP_API_BASE = "https://sharp.monis.dpdns.org";
+export const SHARP_PERPS_API = `${SHARP_API_BASE}/api/perps`;
 export const FUNDING_RADAR_PERPS_API = "https://funding.monis.dpdns.org/api/polymarket-perps";
 export const POLY_PERPS_API = "https://api.perpetuals.polymarket.com";
 export const ZERO_BYTES32 =
   "0x0000000000000000000000000000000000000000000000000000000000000000";
 export const BYTES32_RE = /^0x[0-9a-fA-F]{64}$/;
 export const EVM_ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
-export const USER_AGENT = "sharp-poly-cli/1.3.0 (+https://sharp.monis.dpdns.org)";
+export const USER_AGENT = "sharp-poly-cli/1.4.0 (+https://sharp.monis.dpdns.org)";
 
 export const POLY_EXCHANGES = Object.freeze({
   v2: Object.freeze({
@@ -830,21 +831,57 @@ function computePerpsStats(allMarkets) {
   };
 }
 
+export function buildPerpLinks(market = {}) {
+  const sym = String(market.symbol || market.displaySymbol || "").trim().toUpperCase();
+  const base = String(market.baseAsset || sym.split("-")[0] || "").trim().toUpperCase();
+  return {
+    sharpUrl: sym ? `${SHARP_API_BASE}/perps/${encodeURIComponent(sym)}` : `${SHARP_API_BASE}/perps`,
+    crossVenueUrl: base
+      ? `https://funding.monis.dpdns.org/funding/${encodeURIComponent(base)}`
+      : "https://funding.monis.dpdns.org/polymarket-perps-funding"
+  };
+}
+
+function enrichPerpMarket(market) {
+  const links = buildPerpLinks(market);
+  return {
+    ...market,
+    sharpUrl: market.sharpUrl || links.sharpUrl,
+    crossVenueUrl: market.crossVenueUrl || links.crossVenueUrl
+  };
+}
+
 function filterAndSortPerps(markets, { category = "all", sort = "apr", symbol = "", limit = 25 } = {}) {
   const symQuery = String(symbol || "").trim().toLowerCase();
-  const filtered = markets.filter((m) => {
-    if (category !== "all" && String(m.category || "").toLowerCase() !== category) return false;
-    if (symQuery) {
-      const hay = `${m.symbol || ""} ${m.displaySymbol || ""} ${m.baseAsset || ""}`.toLowerCase();
-      if (!hay.includes(symQuery)) return false;
+  const byCat = markets.filter(
+    (m) => category === "all" || String(m.category || "").toLowerCase() === category
+  );
+  let filtered = byCat;
+  if (symQuery) {
+    const exactSymbol = byCat.filter(
+      (m) =>
+        String(m.symbol || "").trim().toLowerCase() === symQuery ||
+        String(m.displaySymbol || "").trim().toLowerCase() === symQuery
+    );
+    const exactBase = exactSymbol.length
+      ? []
+      : byCat.filter((m) => String(m.baseAsset || "").trim().toLowerCase() === symQuery);
+    if (exactSymbol.length) {
+      filtered = exactSymbol;
+    } else if (exactBase.length) {
+      filtered = exactBase;
+    } else {
+      filtered = byCat.filter((m) => {
+        const hay = `${m.symbol || ""} ${m.displaySymbol || ""} ${m.baseAsset || ""}`.toLowerCase();
+        return hay.includes(symQuery);
+      });
     }
-    return true;
-  });
+  }
   filtered.sort((a, b) => {
     if (sort === "oi") return toNum(b.oiUsd) - toNum(a.oiUsd) || Math.abs(toNum(b.fundingAprPct)) - Math.abs(toNum(a.fundingAprPct));
     return Math.abs(toNum(b.fundingAprPct)) - Math.abs(toNum(a.fundingAprPct)) || toNum(b.oiUsd) - toNum(a.oiUsd);
   });
-  return filtered.slice(0, limit);
+  return filtered.slice(0, limit).map(enrichPerpMarket);
 }
 
 export async function fetchPolymarketPerps({
@@ -876,6 +913,7 @@ export async function fetchPolymarketPerps({
         symbol: sym,
         limit: cap
       });
+      const primaryMarket = markets.length === 1 ? markets[0] : null;
       return {
         venue: "polymarket_perps",
         venueLabel: data.venueLabel || "Polymarket Perps",
@@ -889,6 +927,58 @@ export async function fetchPolymarketPerps({
         sort: normSort,
         symbol: sym || null,
         stats: data.stats || computePerpsStats(data.markets),
+        links: {
+          page: `${SHARP_API_BASE}/perps`,
+          dashboard: `${SHARP_API_BASE}/?tab=perps`,
+          fundingRadar: "https://funding.monis.dpdns.org/polymarket-perps-funding",
+          ...(primaryMarket
+            ? { sharpMarket: primaryMarket.sharpUrl, crossVenue: primaryMarket.crossVenueUrl }
+            : {})
+        },
+        markets
+      };
+    }
+  } catch {
+    /* fall through to Sharp Perps API */
+  }
+
+  // Secondary: Sharp /api/perps endpoint
+  try {
+    const url = new URL(SHARP_PERPS_API);
+    if (normCat !== "all") url.searchParams.set("category", normCat);
+    url.searchParams.set("sort", normSort);
+    if (sym) url.searchParams.set("symbol", sym);
+    url.searchParams.set("limit", sym ? "100" : String(cap));
+    const data = await fetchJson(url.toString(), { fetchImpl, timeoutMs: 12000 });
+    if (data && data.ok && Array.isArray(data.markets)) {
+      const markets = filterAndSortPerps(data.markets, {
+        category: normCat,
+        sort: normSort,
+        symbol: sym,
+        limit: cap
+      });
+      const primaryMarket = markets.length === 1 ? markets[0] : null;
+      return {
+        venue: "polymarket_perps",
+        venueLabel: data.venueLabel || "Polymarket Perps",
+        source: "sharp_api",
+        isDex: true,
+        fundingInterval: data.fundingInterval || "1h",
+        fetchedAt: data.fetchedAt || new Date().toISOString(),
+        totalMarkets: Number(data.totalMarkets ?? data.stats?.totalMarkets ?? data.markets.length),
+        count: markets.length,
+        category: normCat,
+        sort: normSort,
+        symbol: sym || null,
+        stats: data.stats || computePerpsStats(data.markets),
+        links: {
+          page: `${SHARP_API_BASE}/perps`,
+          dashboard: `${SHARP_API_BASE}/?tab=perps`,
+          fundingRadar: "https://funding.monis.dpdns.org/polymarket-perps-funding",
+          ...(primaryMarket
+            ? { sharpMarket: primaryMarket.sharpUrl, crossVenue: primaryMarket.crossVenueUrl }
+            : {})
+        },
         markets
       };
     }
@@ -955,6 +1045,7 @@ export async function fetchPolymarketPerps({
     symbol: sym,
     limit: cap
   });
+  const primaryMarket = markets.length === 1 ? markets[0] : null;
 
   return {
     venue: "polymarket_perps",
@@ -969,6 +1060,53 @@ export async function fetchPolymarketPerps({
     sort: normSort,
     symbol: sym || null,
     stats,
+    links: {
+      page: `${SHARP_API_BASE}/perps`,
+      dashboard: `${SHARP_API_BASE}/?tab=perps`,
+      fundingRadar: "https://funding.monis.dpdns.org/polymarket-perps-funding",
+      ...(primaryMarket
+        ? { sharpMarket: primaryMarket.sharpUrl, crossVenue: primaryMarket.crossVenueUrl }
+        : {})
+    },
     markets
   };
+}
+
+/* ------------------------------------------------------------------ */
+/* Sharp Signals Feed Clients (Free Preview + Pro Authenticated)      */
+/* ------------------------------------------------------------------ */
+
+export async function fetchSharpSignals({ limit = 8, fetchImpl = globalThis.fetch } = {}) {
+  const cap = Math.min(8, Math.max(1, Math.trunc(Number(limit) || 8)));
+  const data = await fetchJson(`${SHARP_API_BASE}/api/signals?limit=${cap}`, { fetchImpl });
+  const signals = Array.isArray(data?.signals) ? data.signals.slice(0, cap) : [];
+  return {
+    ok: true,
+    tier: data?.tier || "free",
+    count: signals.length,
+    stats: data?.stats || {},
+    signals
+  };
+}
+
+export async function fetchSharpProSignals({
+  limit = 25,
+  minUsd,
+  minScore,
+  query,
+  kind,
+  flag,
+  apiKey,
+  fetchImpl = globalThis.fetch
+} = {}) {
+  const url = new URL(`${SHARP_API_BASE}/api/pro/signals`);
+  const cap = Math.min(50, Math.max(1, Math.trunc(Number(limit) || 25)));
+  url.searchParams.set("limit", String(cap));
+  if (minUsd !== undefined && minUsd !== null && minUsd !== "") url.searchParams.set("minUsd", String(minUsd));
+  if (minScore !== undefined && minScore !== null && minScore !== "") url.searchParams.set("minScore", String(minScore));
+  if (query) url.searchParams.set("query", String(query));
+  if (kind) url.searchParams.set("kind", String(kind));
+  if (flag) url.searchParams.set("flag", String(flag));
+  const headers = apiKey ? { authorization: `Bearer ${String(apiKey).trim()}` } : {};
+  return fetchJson(url.toString(), { headers, fetchImpl });
 }
