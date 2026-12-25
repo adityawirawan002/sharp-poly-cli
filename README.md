@@ -13,6 +13,8 @@ Zero-dependency Node.js CLI for Polymarket traders, quants, and copy-traders:
 
 Web Terminal & Telegram Mini-App: **[sharp.monis.dpdns.org](https://sharp.monis.dpdns.org)** (`https://sharp.monis.dpdns.org/tma`)
 
+Live GitHub Pages App (Whales, Copy Whales Mirror, UMA Disputes & 1-Click CLI/MCP): **[adityawirawan002.github.io/sharp-poly-cli](https://adityawirawan002.github.io/sharp-poly-cli/)**
+
 ## Quick Start
 
 ```bash
