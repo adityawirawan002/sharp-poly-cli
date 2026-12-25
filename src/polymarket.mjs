@@ -23,13 +23,16 @@ try {
 }
 
 export const DATA_API_TRADES = "https://data-api.polymarket.com/v2/trades";
+export const DATA_API_LEADERBOARD = "https://data-api.polymarket.com/v2/leaderboard";
+export const DATA_API_POSITIONS = "https://data-api.polymarket.com/v2/positions";
 export const GAMMA_API_MARKETS = "https://gamma-api.polymarket.com/markets";
 export const CLOB_API = "https://clob.polymarket.com";
 export const SHARP_API_BASE = "https://sharp.monis.dpdns.org";
 export const ZERO_BYTES32 =
   "0x0000000000000000000000000000000000000000000000000000000000000000";
 export const BYTES32_RE = /^0x[0-9a-fA-F]{64}$/;
-export const USER_AGENT = "sharp-poly-cli/1.0.0 (+https://sharp.monis.dpdns.org)";
+export const EVM_ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
+export const USER_AGENT = "sharp-poly-cli/1.2.0 (+https://sharp.monis.dpdns.org)";
 
 export const POLY_EXCHANGES = Object.freeze({
   v2: Object.freeze({
@@ -620,4 +623,154 @@ export async function executeClobV2Order(prepared, privateKeyHex, { fetchImpl = 
     fetchImpl
   });
   return { signer: signerAddr, maker: makerAddr, orderType: prepared.orderType, result };
+}
+
+function shortAddr(addr) {
+  const s = String(addr || "").trim();
+  return s.length > 12 ? `${s.slice(0, 6)}…${s.slice(-4)}` : s;
+}
+
+export async function fetchTopWhales({
+  period = "week",
+  limit = 15,
+  sortBy = "PNL",
+  fetchImpl = globalThis.fetch
+} = {}) {
+  const p = String(period || "week").trim().toLowerCase();
+  const timePeriod = ["day", "week", "month", "all"].includes(p) ? p : "week";
+  const s = String(sortBy || "PNL").trim().toUpperCase();
+  const sort = ["PNL", "VOLUME"].includes(s) ? s : "PNL";
+  const cap = Math.min(25, Math.max(1, Math.trunc(Number(limit) || 15)));
+  const url = `${DATA_API_LEADERBOARD}?time_period=${encodeURIComponent(timePeriod)}&sort_by=${encodeURIComponent(sort)}&limit=${cap}`;
+  const raw = await fetchJson(url, { fetchImpl });
+  const rows = Array.isArray(raw) ? raw : Array.isArray(raw?.data) ? raw.data : [];
+  const whales = rows
+    .map((row, idx) => {
+      const address = String(row.user_id || row.proxyWallet || row.address || "").trim().toLowerCase();
+      const rawName = String(row.user_name || row.userName || row.name || "").trim();
+      const name =
+        rawName && !rawName.toLowerCase().startsWith(address.slice(0, 14))
+          ? rawName
+          : shortAddr(address) || `Whale #${idx + 1}`;
+      return {
+        rank: Number(row.rank || idx + 1),
+        address,
+        shortAddress: shortAddr(address),
+        name,
+        pnlUsd: round2(toNum(row.pnl ?? row.cashPnl ?? 0)),
+        volumeUsd: round2(toNum(row.volume ?? row.vol ?? 0)),
+        xUsername: String(row.x_username || "").trim(),
+        verified: Boolean(row.verified),
+        mirrorUrl: address ? `${SHARP_API_BASE}/?tab=copy&wallet=${encodeURIComponent(address)}` : `${SHARP_API_BASE}/?tab=copy`
+      };
+    })
+    .filter((w) => EVM_ADDRESS_RE.test(w.address))
+    .slice(0, cap);
+  return { timePeriod, sortBy: sort, count: whales.length, whales };
+}
+
+export async function fetchWalletPositions(
+  rawAddress,
+  { limit = 20, sortBy = "CURRENT_VALUE", includeRedeemable = false, fetchImpl = globalThis.fetch } = {}
+) {
+  const address = String(rawAddress || "").trim();
+  if (!EVM_ADDRESS_RE.test(address)) {
+    throw new Error("Invalid Polygon/Polymarket wallet address: expected 0x followed by 40 hex characters.");
+  }
+  const norm = address.toLowerCase();
+  const cap = Math.min(50, Math.max(1, Math.trunc(Number(limit) || 20)));
+  const sortKey = String(sortBy || "CURRENT_VALUE").trim().toUpperCase();
+  const apiSort =
+    sortKey === "CASHPNL" || sortKey === "UNREALIZED_PNL"
+      ? "UNREALIZED_PNL"
+      : sortKey === "SIZE" || sortKey === "TOKENS"
+        ? "TOKENS"
+        : "CURRENT_VALUE";
+  const fetchLimit = Math.min(50, Math.max(cap * 2, 25));
+  const url = `${DATA_API_POSITIONS}?user=${encodeURIComponent(norm)}&status=OPEN&sort_by=${encodeURIComponent(apiSort)}&sort_direction=DESC&limit=${fetchLimit}`;
+  const raw = await fetchJson(url, { fetchImpl });
+  const rows = Array.isArray(raw) ? raw : Array.isArray(raw?.data) ? raw.data : [];
+  const firstNamed = rows.find((r) => r && (r.name || r.user_name));
+  const name = String(firstNamed?.name || firstNamed?.user_name || "").trim() || shortAddr(norm);
+
+  const allNormalized = rows
+    .map((r) => {
+      const tokenId = String(r.token_id || r.asset || r.tokenId || "").trim();
+      const slug = String(r.slug || "").trim();
+      const eventSlug = String(r.event_slug || r.eventSlug || slug).trim();
+      const outcome = String(r.outcome || "Yes").trim();
+      const size = round4(toNum(r.current_size ?? r.size ?? r.total_size ?? 0));
+      const avgPrice = round4(toNum(r.avg_price ?? r.avgPrice ?? 0));
+      const curPrice = round4(toNum(r.current_price ?? r.curPrice ?? 0));
+      const currentValueUsd = round2(
+        r.current_value !== undefined && r.current_value !== null ? toNum(r.current_value) : size * curPrice
+      );
+      const entryCostUsd = round2(
+        r.entry_cost_usdc !== undefined && r.entry_cost_usdc !== null ? toNum(r.entry_cost_usdc) : size * avgPrice
+      );
+      const cashPnl = round2(toNum(r.unrealized_pnl ?? r.cashPnl ?? r.total_pnl ?? currentValueUsd - entryCostUsd));
+      const percentPnl = round2(
+        r.percent_pnl !== undefined && r.percent_pnl !== null
+          ? toNum(r.percent_pnl)
+          : entryCostUsd > 0
+            ? (cashPnl / entryCostUsd) * 100
+            : 0
+      );
+      const status = String(r.status || (r.redeemable ? "REDEEMABLE" : "OPEN")).toUpperCase();
+      const redeemable = Boolean(r.redeemable || status === "REDEEMABLE" || status === "REDEEMABLE_LOST");
+      return {
+        title: String(r.title || r.question || "Polymarket Market").trim(),
+        slug: slug || eventSlug,
+        eventSlug,
+        conditionId: String(r.condition_id || r.conditionId || "").trim(),
+        tokenId,
+        asset: tokenId,
+        outcome,
+        size,
+        avgPrice,
+        curPrice,
+        currentValueUsd,
+        entryCostUsd,
+        cashPnl,
+        percentPnl,
+        status,
+        redeemable,
+        endDate: r.end_date || r.endDate || null,
+        quickTrade: {
+          tokenId,
+          slug: slug || eventSlug,
+          outcome,
+          side: "BUY",
+          suggestedPrice: curPrice > 0.001 && curPrice < 0.999 ? curPrice : avgPrice > 0.001 && avgPrice < 0.999 ? avgPrice : 0.5
+        }
+      };
+    })
+    .filter((p) => p.size > 0);
+
+  const openOnly = allNormalized.filter((p) => p.status === "OPEN" && !p.redeemable);
+  const chosen = includeRedeemable ? allNormalized : openOnly;
+  if (sortKey === "CASHPNL" || sortKey === "UNREALIZED_PNL") {
+    chosen.sort((a, b) => b.cashPnl - a.cashPnl);
+  } else if (sortKey === "PERCENTPNL") {
+    chosen.sort((a, b) => b.percentPnl - a.percentPnl);
+  } else if (sortKey === "SIZE" || sortKey === "TOKENS") {
+    chosen.sort((a, b) => b.size - a.size);
+  } else {
+    chosen.sort((a, b) => b.currentValueUsd - a.currentValueUsd || b.cashPnl - a.cashPnl);
+  }
+  const sliced = chosen.slice(0, cap);
+  return {
+    address: norm,
+    shortAddress: shortAddr(norm),
+    name,
+    sortBy: sortKey,
+    count: sliced.length,
+    summary: {
+      openPositions: openOnly.length,
+      totalValueUsd: round2(chosen.reduce((acc, p) => acc + p.currentValueUsd, 0)),
+      totalCostUsd: round2(chosen.reduce((acc, p) => acc + p.entryCostUsd, 0)),
+      totalUnrealizedPnlUsd: round2(chosen.reduce((acc, p) => acc + p.cashPnl, 0))
+    },
+    positions: sliced
+  };
 }

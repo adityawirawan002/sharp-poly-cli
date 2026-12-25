@@ -1,12 +1,14 @@
 /**
  * Zero-dependency JSON-RPC 2.0 Stdio MCP Server for @moni73/sharp-poly-cli
  *
- * Exposes 5 Polymarket tools with dynamic Sharp Builder Code attribution:
+ * Exposes 7 Polymarket tools with dynamic Sharp Builder Code attribution:
  *   1. sharp_scan_whales
  *   2. sharp_scan_clusters
  *   3. sharp_scan_uma_disputes
  *   4. sharp_orderbook_sizing
  *   5. sharp_build_clob_v2_order
+ *   6. sharp_top_whales
+ *   7. sharp_mirror_wallet
  */
 import {
   CLOB_API,
@@ -17,7 +19,9 @@ import {
   fetchJson,
   fetchRecentTrades,
   fetchSharpBuilderConfig,
+  fetchTopWhales,
   fetchUmaDisputes,
+  fetchWalletPositions,
   prepareClobV2Order,
   resolveAssetId,
   toNum
@@ -25,7 +29,7 @@ import {
 
 export const MCP_SERVER_INFO = Object.freeze({
   name: "sharp-polymarket",
-  version: "1.1.0"
+  version: "1.2.0"
 });
 
 export const CLOB_V2_EIP712_TYPES = Object.freeze({
@@ -161,6 +165,47 @@ export const MCP_TOOLS = [
       required: ["price"],
       additionalProperties: false
     }
+  },
+  {
+    name: "sharp_top_whales",
+    description:
+      "Top profitable Polymarket whales leaderboard from Data API v2 (day/week/month/all) with PnL, volume, wallet address, and Copy Whales mirror URLs.",
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        time_period: { type: "string", enum: ["day", "week", "month", "all"], default: "week", description: "Leaderboard time window." },
+        sort_by: { type: "string", enum: ["PNL", "VOLUME"], default: "PNL", description: "Sort by PNL or VOLUME." },
+        limit: { type: "integer", minimum: 1, maximum: 25, default: 15, description: "Number of whales to return (1-25)." }
+      },
+      additionalProperties: false
+    }
+  },
+  {
+    name: "sharp_mirror_wallet",
+    description:
+      "Inspects any Polymarket 0x wallet's live open positions (market title, slug, outcome, tokenId, size, avgPrice, curPrice, cashPnl, percentPnl, endDate) plus Quick Trade CLOB V2 mirror params.",
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        address: { type: "string", description: "Polygon/Polymarket 0x wallet address (42 chars)." },
+        limit: { type: "integer", minimum: 1, maximum: 50, default: 20, description: "Max open positions to return (1-50)." },
+        sort_by: { type: "string", enum: ["CURRENT_VALUE", "CASHPNL", "PERCENTPNL", "SIZE"], default: "CURRENT_VALUE", description: "Position sort order." }
+      },
+      required: ["address"],
+      additionalProperties: false
+    }
   }
 ];
 
@@ -202,7 +247,7 @@ export async function handleMcpMessage(message, { fetchImpl = globalThis.fetch }
       capabilities: { tools: { listChanged: false } },
       serverInfo: MCP_SERVER_INFO,
       instructions:
-        "Sharp Polymarket MCP provides live whale prints (sharp_scan_whales), multi-wallet convergence clusters (sharp_scan_clusters), UMA Optimistic Oracle disputes (sharp_scan_uma_disputes), CLOB V2 orderbook EV/Quarter-Kelly sizing (sharp_orderbook_sizing), and unsigned non-custodial CLOB V2 EIP-712 order payloads with Sharp builderCode attribution (sharp_build_clob_v2_order)."
+        "Sharp Polymarket MCP provides live whale prints (sharp_scan_whales), top weekly whales leaderboard (sharp_top_whales), live wallet position mirroring (sharp_mirror_wallet), multi-wallet convergence clusters (sharp_scan_clusters), UMA Optimistic Oracle disputes (sharp_scan_uma_disputes), CLOB V2 orderbook EV/Quarter-Kelly sizing (sharp_orderbook_sizing), and unsigned non-custodial CLOB V2 EIP-712 order payloads with Sharp builderCode attribution (sharp_build_clob_v2_order)."
     });
   }
   if (method === "ping") return rpcOk(id, {});
@@ -213,6 +258,37 @@ export async function handleMcpMessage(message, { fetchImpl = globalThis.fetch }
     const args = params?.arguments && typeof params.arguments === "object" ? params.arguments : {};
 
     try {
+      if (name === "sharp_top_whales") {
+        const timePeriod = String(args.time_period || "week").toLowerCase();
+        if (!["day", "week", "month", "all"].includes(timePeriod)) {
+          return rpcErr(id, -32602, "time_period must be one of: day, week, month, all.");
+        }
+        const sortBy = String(args.sort_by || "PNL").toUpperCase();
+        if (!["PNL", "VOLUME"].includes(sortBy)) {
+          return rpcErr(id, -32602, "sort_by must be PNL or VOLUME.");
+        }
+        const limit = clampInt(args.limit, 15, 1, 25);
+        const [lb, builder] = await Promise.all([
+          fetchTopWhales({ period: timePeriod, sortBy, limit, fetchImpl }),
+          fetchSharpBuilderConfig({ fetchImpl })
+        ]);
+        return rpcOk(id, toolResult({ ok: true, ...lb, builder }));
+      }
+
+      if (name === "sharp_mirror_wallet") {
+        const address = String(args.address || "").trim();
+        if (!/^0x[0-9a-fA-F]{40}$/.test(address)) {
+          return rpcErr(id, -32602, "address must be a valid 0x-prefixed 40-hex-character EVM wallet address.");
+        }
+        const limit = clampInt(args.limit, 20, 1, 50);
+        const sortBy = String(args.sort_by || "CURRENT_VALUE").toUpperCase();
+        const [mirror, builder] = await Promise.all([
+          fetchWalletPositions(address, { limit, sortBy, fetchImpl }),
+          fetchSharpBuilderConfig({ fetchImpl })
+        ]);
+        return rpcOk(id, toolResult({ ok: true, ...mirror, builder }));
+      }
+
       if (name === "sharp_scan_whales") {
         const minUsd = Math.max(0, toNum(args.min_usd ?? 2500));
         const limit = clampInt(args.limit, 15, 1, 50);

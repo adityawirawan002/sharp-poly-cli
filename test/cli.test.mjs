@@ -185,7 +185,7 @@ test("parseArgs and CLI help output work cleanly", async () => {
   assert.match(lines.join("\n"), /sharp-poly mcp|mcp\s+Run zero-dependency/);
 });
 
-test("MCP stdio server exposes all 5 Polymarket tools and executes them with dynamic builder config", async () => {
+test("MCP stdio server exposes all 7 Polymarket tools and executes them with dynamic builder config", async () => {
   const activeCode = "0xa5fb30003b1d2a747f6bfe19a75976b0ef9641641d351e20ee205c81adad1a88";
   const now = Math.floor(Date.now() / 1000);
   const mockFetch = async (url) => {
@@ -204,7 +204,7 @@ test("MCP stdio server exposes all 5 Polymarket tools and executes them with dyn
         { status: 200 }
       );
     }
-    if (u.includes("data-api.polymarket.com")) {
+    if (u.includes("/v2/trades")) {
       return new Response(
         JSON.stringify({
           data: [
@@ -236,6 +236,51 @@ test("MCP stdio server exposes all 5 Polymarket tools and executes them with dyn
         { status: 200 }
       );
     }
+    if (u.includes("/v2/leaderboard")) {
+      return new Response(
+        JSON.stringify({
+          data: [
+            {
+              rank: 1,
+              user_id: "0xad5353afe30c2da57709e2704ef3ccdcf67eef24",
+              user_name: "xtxpleasecallme",
+              pnl: 875890.42,
+              volume: 4210000.1,
+              verified: true
+            }
+          ]
+        }),
+        { status: 200 }
+      );
+    }
+    if (u.includes("/v2/positions")) {
+      return new Response(
+        JSON.stringify({
+          data: [
+            {
+              proxy_wallet: "0xad5353afe30c2da57709e2704ef3ccdcf67eef24",
+              token_id: "777",
+              condition_id: "0xcond777",
+              current_size: 1000,
+              avg_price: 0.45,
+              entry_cost_usdc: 450,
+              current_price: 0.65,
+              current_value: 650,
+              unrealized_pnl: 200,
+              percent_pnl: 44.44,
+              status: "OPEN",
+              redeemable: false,
+              title: "Will BTC hit $150k?",
+              slug: "btc-150k",
+              outcome: "Yes",
+              end_date: "2027-01-01",
+              name: "xtxpleasecallme"
+            }
+          ]
+        }),
+        { status: 200 }
+      );
+    }
     if (u.includes("/book")) {
       return new Response(
         JSON.stringify({
@@ -258,13 +303,13 @@ test("MCP stdio server exposes all 5 Polymarket tools and executes them with dyn
 
   const init = await handleMcpMessage({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }, { fetchImpl: mockFetch });
   assert.equal(init.result.protocolVersion, "2025-03-26");
-  assert.equal(init.result.serverInfo.version, "1.1.0");
+  assert.equal(init.result.serverInfo.version, "1.2.0");
 
   const notif = await handleMcpMessage({ jsonrpc: "2.0", method: "notifications/initialized" }, { fetchImpl: mockFetch });
   assert.equal(notif, null);
 
   const list = await handleMcpMessage({ jsonrpc: "2.0", id: 2, method: "tools/list" }, { fetchImpl: mockFetch });
-  assert.equal(list.result.tools.length, 5);
+  assert.equal(list.result.tools.length, 7);
   assert.deepEqual(
     list.result.tools.map((t) => t.name),
     [
@@ -272,10 +317,12 @@ test("MCP stdio server exposes all 5 Polymarket tools and executes them with dyn
       "sharp_scan_clusters",
       "sharp_scan_uma_disputes",
       "sharp_orderbook_sizing",
-      "sharp_build_clob_v2_order"
+      "sharp_build_clob_v2_order",
+      "sharp_top_whales",
+      "sharp_mirror_wallet"
     ]
   );
-  assert.equal(MCP_TOOLS.length, 5);
+  assert.equal(MCP_TOOLS.length, 7);
 
   const whales = await handleMcpMessage(
     { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "sharp_scan_whales", arguments: { min_usd: 2500, limit: 5 } } },
@@ -319,6 +366,33 @@ test("MCP stdio server exposes all 5 Polymarket tools and executes them with dyn
   assert.equal(order.result.structuredContent.eip712.domain.version, "3");
   assert.match(order.result.structuredContent.builder.disclosure, /15\/5 bps/);
 
+  const topWhales = await handleMcpMessage(
+    { jsonrpc: "2.0", id: 8, method: "tools/call", params: { name: "sharp_top_whales", arguments: { time_period: "week", limit: 5 } } },
+    { fetchImpl: mockFetch }
+  );
+  assert.equal(topWhales.result.structuredContent.count, 1);
+  assert.equal(topWhales.result.structuredContent.whales[0].name, "xtxpleasecallme");
+  assert.equal(topWhales.result.structuredContent.builder.builderCode, activeCode);
+
+  const mirror = await handleMcpMessage(
+    {
+      jsonrpc: "2.0",
+      id: 9,
+      method: "tools/call",
+      params: { name: "sharp_mirror_wallet", arguments: { address: "0xad5353afe30c2da57709e2704ef3ccdcf67eef24", limit: 10 } }
+    },
+    { fetchImpl: mockFetch }
+  );
+  assert.equal(mirror.result.structuredContent.count, 1);
+  assert.equal(mirror.result.structuredContent.positions[0].cashPnl, 200);
+  assert.equal(mirror.result.structuredContent.positions[0].quickTrade.tokenId, "777");
+
+  const badMirror = await handleMcpMessage(
+    { jsonrpc: "2.0", id: 90, method: "tools/call", params: { name: "sharp_mirror_wallet", arguments: { address: "invalid" } } },
+    { fetchImpl: mockFetch }
+  );
+  assert.equal(badMirror.error.code, -32602);
+
   // Stdio transport round-trip (NDJSON)
   const inp = new PassThrough();
   const out = new PassThrough();
@@ -334,5 +408,5 @@ test("MCP stdio server exposes all 5 Polymarket tools and executes them with dyn
   const lines = collected.trim().split("\n").map((l) => JSON.parse(l));
   assert.equal(lines.length, 2);
   assert.equal(lines[0].id, 10);
-  assert.equal(lines[1].result.tools.length, 5);
+  assert.equal(lines[1].result.tools.length, 7);
 });

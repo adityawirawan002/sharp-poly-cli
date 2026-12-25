@@ -10,7 +10,9 @@ import {
   fetchJson,
   fetchRecentTrades,
   fetchSharpBuilderConfig,
+  fetchTopWhales,
   fetchUmaDisputes,
+  fetchWalletPositions,
   prepareClobV2Order,
   resolveAssetId
 } from "./polymarket.mjs";
@@ -24,6 +26,12 @@ USAGE
 COMMANDS
   whales     Live Polymarket whale print scanner
              Options: --min-usd <2500> --limit <15> --pages <2> --watch <sec> --json
+
+  top-whales Top profitable Polymarket whales leaderboard (Data API v2)
+             Options: --period <day|week|month|all> --sort <PNL|VOLUME> --limit <15> --watch <sec> --json
+
+  mirror     Inspect & mirror any Polymarket 0x wallet's live open positions
+             Usage: sharp-poly mirror <0xWalletAddress> [--limit 20] [--sort CURRENT_VALUE|CASHPNL|PERCENTPNL|SIZE] [--all] [--json]
 
   clusters   Multi-wallet smart-money convergence detector (3+ wallets, sliding window)
              Options: --min-wallets <3> --window <3600> --min-usd <1000> --limit <10> --json
@@ -40,10 +48,12 @@ COMMANDS
 
   builder    Show live Sharp Builder Attribution status, transparent fee schedule (15/5 bps), and CLOB V2 contracts
 
-  mcp        Run zero-dependency JSON-RPC 2.0 stdio MCP server (5 Polymarket tools for Claude, Cursor, VS Code)
+  mcp        Run zero-dependency JSON-RPC 2.0 stdio MCP server (7 Polymarket tools for Claude, Cursor, VS Code)
 
 EXAMPLES
   npx @moni73/sharp-poly-cli whales --min-usd 5000 --limit 10
+  npx @moni73/sharp-poly-cli top-whales --period week --limit 10
+  npx @moni73/sharp-poly-cli mirror 0xad5353afe30c2da57709e2704ef3ccdcf67eef24
   npx @moni73/sharp-poly-cli clusters --min-wallets 3
   npx @moni73/sharp-poly-cli uma --status disputed
   npx @moni73/sharp-poly-cli book <tokenId> --usd 250 --prob 0.62
@@ -101,6 +111,64 @@ function ago(ts) {
   if (s < 60) return `${s}s`;
   if (s < 3600) return `${Math.round(s / 60)}m`;
   return `${(s / 3600).toFixed(1)}h`;
+}
+
+async function cmdTopWhales(flags, io) {
+  const period = String(flags.period || flags["time-period"] || "week").toLowerCase();
+  const sortBy = String(flags.sort || flags["sort-by"] || "PNL").toUpperCase();
+  const limit = Number(flags.limit ?? 15);
+  const data = await fetchTopWhales({ period, sortBy, limit });
+  if (flags.json) {
+    io.log(JSON.stringify({ ok: true, ...data }, null, 2));
+    return;
+  }
+  io.log(`SHARP TOP WHALES · ${data.count} wallets (${data.timePeriod.toUpperCase()} by ${data.sortBy})\n`);
+  if (!data.whales.length) {
+    io.log("No leaderboard entries returned.");
+    return;
+  }
+  for (const w of data.whales) {
+    const sign = w.pnlUsd >= 0 ? "+" : "-";
+    const pnlStr = `${sign}${usd(Math.abs(w.pnlUsd))}`;
+    io.log(
+      `#${String(w.rank).padStart(2)}  ${pnlStr.padStart(10)} PnL  Vol ${usd(w.volumeUsd).padStart(9)}  ${trunc(w.name, 22).padEnd(22)}  ${w.address}`
+    );
+  }
+  io.log(`\nMirror any wallet: sharp-poly mirror <0xAddress>  |  Web: https://sharp.monis.dpdns.org/?tab=copy`);
+}
+
+async function cmdMirror(positionals, flags, io) {
+  const address = String(positionals[0] || flags.address || flags.wallet || "").trim();
+  if (!address) {
+    throw new Error("Usage: sharp-poly mirror <0xWalletAddress> [--limit 20] [--sort CURRENT_VALUE|CASHPNL] [--json]");
+  }
+  const limit = Number(flags.limit ?? 20);
+  const sortBy = String(flags.sort || flags["sort-by"] || "CURRENT_VALUE").toUpperCase();
+  const includeRedeemable = Boolean(flags.all || flags["include-redeemable"]);
+  const data = await fetchWalletPositions(address, { limit, sortBy, includeRedeemable });
+  if (flags.json) {
+    io.log(JSON.stringify({ ok: true, ...data }, null, 2));
+    return;
+  }
+  const pnlSign = data.summary.totalUnrealizedPnlUsd >= 0 ? "+" : "-";
+  io.log(
+    `SHARP WALLET MIRROR · ${data.name} (${data.address})\n` +
+      `Open Positions: ${data.summary.openPositions}  |  Open Value: ${usd(data.summary.totalValueUsd)}  |  Unrealized PnL: ${pnlSign}${usd(Math.abs(data.summary.totalUnrealizedPnlUsd))}\n`
+  );
+  if (!data.positions.length) {
+    io.log("No active open positions found for this wallet.");
+    return;
+  }
+  for (const p of data.positions) {
+    const ps = p.cashPnl >= 0 ? "+" : "-";
+    io.log(
+      `[${trunc(p.outcome, 8).padEnd(8)}] Val ${usd(p.currentValueUsd).padStart(9)}  Avg ${p.avgPrice.toFixed(3)} -> ${p.curPrice.toFixed(3)}  PnL ${(ps + usd(Math.abs(p.cashPnl))).padStart(9)}  ${trunc(p.title, 48)}`
+    );
+    if (p.tokenId) {
+      const safePx = Math.min(0.99, Math.max(0.01, Number(p.quickTrade.suggestedPrice || 0.5))).toFixed(2);
+      io.log(`           Mirror CLI: sharp-poly trade --token ${p.tokenId} --side BUY --price ${safePx} --usd 25`);
+    }
+  }
 }
 
 async function cmdWhales(flags, io) {
@@ -285,6 +353,8 @@ export async function runCli(argv, io = console) {
   }
   const runOnce = async () => {
     if (command === "whales") await cmdWhales(flags, io);
+    else if (command === "top-whales" || command === "top") await cmdTopWhales(flags, io);
+    else if (command === "mirror") await cmdMirror(positionals, flags, io);
     else if (command === "clusters") await cmdClusters(flags, io);
     else if (command === "uma") await cmdUma(flags, io);
     else if (command === "book") await cmdBook(positionals, flags, io);
@@ -294,7 +364,7 @@ export async function runCli(argv, io = console) {
   };
 
   const watchSec = Number(flags.watch || 0);
-  if (watchSec > 0 && ["whales", "clusters", "uma"].includes(command)) {
+  if (watchSec > 0 && ["whales", "top-whales", "top", "mirror", "clusters", "uma"].includes(command)) {
     while (true) {
       await runOnce();
       io.log(`\n--- refreshing in ${watchSec}s (Ctrl+C to stop) ---\n`);
