@@ -151,6 +151,14 @@
   }
   .wallet-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; flex: 1 1 420px; }
   .wallet-form input { flex: 1 1 280px; font-family: var(--mono); font-size: 12.5px; }
+  .cat-pills { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .cat-pill {
+    padding: 5px 10px; border-radius: 999px; border: 1px solid var(--border);
+    background: var(--panel); color: var(--muted); font-family: var(--mono);
+    font-size: 11.5px; font-weight: 600; cursor: pointer;
+  }
+  .cat-pill:hover { border-color: var(--cyan); color: #fff; }
+  .cat-pill.active { background: rgba(56,189,248,.16); color: #fff; border-color: var(--cyan); }
   .mirror-box { border-top: 2px solid var(--cyan); background: rgba(7,12,20,.95); padding: 16px; }
   .mirror-head {
     display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
@@ -227,22 +235,23 @@
       <div class="cta-row">
         <a class="btn btn-primary" href="https://sharp.monis.dpdns.org/?src=gh-pages" target="_blank" rel="noopener">⚡ Launch CLOB V2 Quick Trade</a>
         <a class="btn" href="https://sharp.monis.dpdns.org/?tab=copy&amp;src=gh-pages" target="_blank" rel="noopener">🧬 Mirror Top Whales</a>
-        <button class="btn" type="button" data-copy="npx @moni73/sharp-poly-cli@1.2.0 top-whales --period week --limit 15">📋 Copy npx CLI</button>
+        <button class="btn" type="button" data-copy="npx @moni73/sharp-poly-cli@1.3.0 perps --category pre_ipo --limit 15">📋 Copy npx CLI</button>
       </div>
     </div>
 
     <div class="term-card">
       <div class="term-head">
-        <span class="term-dots"><span class="tdot g"></span><span class="tdot a"></span><span class="tdot c"></span><span>sharp-poly v1.2.0</span></span>
-        <button class="btn btn-sm" type="button" data-copy="npx @moni73/sharp-poly-cli@1.2.0 whales --min-usd 5000">Copy</button>
+        <span class="term-dots"><span class="tdot g"></span><span class="tdot a"></span><span class="tdot c"></span><span>sharp-poly v1.3.0</span></span>
+        <button class="btn btn-sm" type="button" data-copy="npx @moni73/sharp-poly-cli@1.3.0 perps --category pre_ipo">Copy</button>
       </div>
       <div class="term-body">
         <div><span class="comment"># Zero-install live Polymarket terminal</span></div>
-        <div><span class="prompt">$</span> npx @moni73/sharp-poly-cli@1.2.0 whales --min-usd 5000</div>
-        <div><span class="prompt">$</span> npx @moni73/sharp-poly-cli@1.2.0 top-whales --period week</div>
-        <div><span class="prompt">$</span> npx @moni73/sharp-poly-cli@1.2.0 mirror 0x...</div>
-        <div><span class="prompt">$</span> npx @moni73/sharp-poly-cli@1.2.0 uma --status disputed</div>
-        <div><span class="prompt">$</span> npx @moni73/sharp-poly-cli@1.2.0 mcp</div>
+        <div><span class="prompt">$</span> npx @moni73/sharp-poly-cli@1.3.0 whales --min-usd 5000</div>
+        <div><span class="prompt">$</span> npx @moni73/sharp-poly-cli@1.3.0 top-whales --period week</div>
+        <div><span class="prompt">$</span> npx @moni73/sharp-poly-cli@1.3.0 perps --category pre_ipo</div>
+        <div><span class="prompt">$</span> npx @moni73/sharp-poly-cli@1.3.0 mirror 0x...</div>
+        <div><span class="prompt">$</span> npx @moni73/sharp-poly-cli@1.3.0 uma --status disputed</div>
+        <div><span class="prompt">$</span> npx @moni73/sharp-poly-cli@1.3.0 mcp</div>
       </div>
     </div>
   </header>
@@ -273,6 +282,11 @@
       <div class="kpi-val" id="kpi-disputes">—</div>
       <div class="kpi-sub" id="kpi-dispute-vol">OracleWatch disputed volume</div>
     </div>
+    <div class="kpi">
+      <div class="kpi-label">Polymarket Perps OI</div>
+      <div class="kpi-val" id="kpi-perps-oi">—</div>
+      <div class="kpi-sub" id="kpi-perps-sub">89 Pre-IPO, GPU &amp; Crypto perps</div>
+    </div>
   </section>
 
   <div class="toolbar">
@@ -280,6 +294,7 @@
       <button class="tab active" id="tab-whales" type="button">🐋 Whale Prints</button>
       <button class="tab" id="tab-copy" type="button">🧬 Copy Whales &amp; Mirror</button>
       <button class="tab" id="tab-uma" type="button">⚖️ UMA Disputes</button>
+      <button class="tab" id="tab-perps" type="button">🔥 Perps (89)</button>
     </div>
     <div class="filters">
       <input id="search-input" type="search" placeholder="Filter markets, whales, flags…" />
@@ -320,7 +335,7 @@
           <button class="btn btn-primary btn-sm" type="submit">🔍 Mirror Wallet</button>
         </form>
         <div class="actions-inline">
-          <button class="btn btn-sm" type="button" data-copy="npx @moni73/sharp-poly-cli@1.2.0 top-whales --period week --limit 15">Copy top-whales CLI</button>
+          <button class="btn btn-sm" type="button" data-copy="npx @moni73/sharp-poly-cli@1.3.0 top-whales --period week --limit 15">Copy top-whales CLI</button>
           <a class="btn btn-sm" href="https://sharp.monis.dpdns.org/?tab=copy&amp;src=gh-pages" target="_blank" rel="noopener">Open Full Copy App ↗</a>
         </div>
       </div>
@@ -393,8 +408,48 @@
       </table>
     </div>
 
+    <div id="panel-perps" hidden>
+      <div class="copy-bar">
+        <div class="cat-pills" id="perps-cat-pills">
+          <button class="cat-pill active" type="button" data-perps-cat="all">All</button>
+          <button class="cat-pill" type="button" data-perps-cat="pre_ipo">Pre-IPO</button>
+          <button class="cat-pill" type="button" data-perps-cat="commodity">Commodity / GPU</button>
+          <button class="cat-pill" type="button" data-perps-cat="equity">Equity</button>
+          <button class="cat-pill" type="button" data-perps-cat="index">Index</button>
+          <button class="cat-pill" type="button" data-perps-cat="crypto">Crypto</button>
+        </div>
+        <div class="actions-inline">
+          <select id="perps-sort" aria-label="Perps sort order">
+            <option value="apr">Sort: |Funding APR|</option>
+            <option value="oi">Sort: Open Interest USD</option>
+          </select>
+          <button class="btn btn-sm" type="button" data-copy="npx @moni73/sharp-poly-cli@1.3.0 perps --category pre_ipo --limit 15">Copy perps CLI</button>
+          <a class="btn btn-sm" href="https://funding.monis.dpdns.org/?src=sharp-gh-pages" target="_blank" rel="noopener">FundingRadar ↗</a>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Symbol</th>
+              <th>Category</th>
+              <th>Mark / Index</th>
+              <th>Open Interest</th>
+              <th>Long / Short</th>
+              <th>1h Funding</th>
+              <th>Annualized APR</th>
+              <th>Action</th>
+            </tr>
+          </thead>
+          <tbody id="perps-body">
+            <tr><td colspan="8" class="empty">Fetching live Polymarket Perps from funding.monis.dpdns.org/api/polymarket-perps…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
     <div class="status-bar">
-      <span id="status-left">Live API: https://sharp.monis.dpdns.org/api/{signals,leaderboard/whales,wallet/mirror,disputes,builder/config}</span>
+      <span id="status-left">Live API: sharp.monis.dpdns.org/api/* &amp; funding.monis.dpdns.org/api/polymarket-perps</span>
       <span id="status-right">Updated: —</span>
     </div>
   </div>
@@ -411,14 +466,14 @@
     <div class="snip-card">
       <div class="snip-head">
         <h2>Local Stdio MCP (Claude Desktop / Cursor / VS Code)</h2>
-        <button class="btn btn-sm" type="button" data-copy='{"mcpServers":{"sharp-polymarket":{"command":"npx","args":["-y","@moni73/sharp-poly-cli@1.2.0","mcp"]}}}'>Copy Stdio MCP</button>
+        <button class="btn btn-sm" type="button" data-copy='{"mcpServers":{"sharp-polymarket":{"command":"npx","args":["-y","@moni73/sharp-poly-cli@1.3.0","mcp"]}}}'>Copy Stdio MCP</button>
       </div>
       <pre>// Official MCP Registry: io.github.adityawirawan002/sharp-polymarket
 {
   "mcpServers": {
     "sharp-polymarket": {
       "command": "npx",
-      "args": ["-y", "@moni73/sharp-poly-cli@1.2.0", "mcp"]
+      "args": ["-y", "@moni73/sharp-poly-cli@1.3.0", "mcp"]
     }
   }
 }</pre>
@@ -442,7 +497,7 @@
   </section>
 
   <footer>
-    <span>@moni73/sharp-poly-cli@1.2.0 · MIT License · Non-custodial CLOB V2 (15 bps taker / 5 bps maker)</span>
+    <span>@moni73/sharp-poly-cli@1.3.0 · MIT License · Non-custodial CLOB V2 (15 bps taker / 5 bps maker)</span>
     <span>
       <a href="https://sharp.monis.dpdns.org/?src=gh-pages" target="_blank" rel="noopener">Sharp Terminal</a> ·
       <a href="https://github.com/adityawirawan002/sharp-poly-cli" target="_blank" rel="noopener">Source on GitHub</a> ·
@@ -456,10 +511,15 @@
 <script>
 (function () {
   const BASE = "https://sharp.monis.dpdns.org";
+  const PERPS_API = "https://funding.monis.dpdns.org/api/polymarket-perps?limit=100";
   const EVM_RE = /^0x[a-fA-F0-9]{40}$/;
   let signalsData = [];
   let whalesData = [];
   let disputesData = [];
+  let perpsData = [];
+  let perpsStats = null;
+  let perpsCategory = "all";
+  let perpsSort = "apr";
   let selectedWallet = "";
 
   function el(tag, attrs, text) {
@@ -498,6 +558,14 @@
     const num = Number(p);
     if (!Number.isFinite(num)) return "—";
     return (num * 100).toFixed(1) + "¢";
+  }
+
+  function fmtMark(p) {
+    const num = Number(p);
+    if (!Number.isFinite(num) || num === 0) return "—";
+    if (num >= 1000) return "$" + num.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    if (num >= 1) return "$" + num.toFixed(2);
+    return "$" + num.toFixed(4);
   }
 
   function shortAddr(addr) {
@@ -544,29 +612,48 @@
   const tabWhales = document.getElementById("tab-whales");
   const tabCopy = document.getElementById("tab-copy");
   const tabUma = document.getElementById("tab-uma");
+  const tabPerps = document.getElementById("tab-perps");
   const panelWhales = document.getElementById("panel-whales");
   const panelCopy = document.getElementById("panel-copy");
   const panelUma = document.getElementById("panel-uma");
+  const panelPerps = document.getElementById("panel-perps");
   const kindFilter = document.getElementById("kind-filter");
   const searchInput = document.getElementById("search-input");
   const walletInput = document.getElementById("wallet-input");
   const mirrorSection = document.getElementById("mirror-section");
+  const perpsSortSelect = document.getElementById("perps-sort");
 
   function setTab(tab) {
     tabWhales.classList.toggle("active", tab === "whales");
     tabCopy.classList.toggle("active", tab === "copy");
     tabUma.classList.toggle("active", tab === "uma");
+    tabPerps.classList.toggle("active", tab === "perps");
     panelWhales.hidden = tab !== "whales";
     panelCopy.hidden = tab !== "copy";
     panelUma.hidden = tab !== "uma";
+    panelPerps.hidden = tab !== "perps";
     kindFilter.hidden = tab !== "whales";
   }
 
   tabWhales.addEventListener("click", () => setTab("whales"));
   tabCopy.addEventListener("click", () => setTab("copy"));
   tabUma.addEventListener("click", () => setTab("uma"));
+  tabPerps.addEventListener("click", () => setTab("perps"));
   searchInput.addEventListener("input", renderAll);
   kindFilter.addEventListener("change", renderWhales);
+  perpsSortSelect.addEventListener("change", () => {
+    perpsSort = perpsSortSelect.value;
+    renderPerps();
+  });
+  document.querySelectorAll("[data-perps-cat]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      perpsCategory = btn.getAttribute("data-perps-cat") || "all";
+      document.querySelectorAll("[data-perps-cat]").forEach((b) => {
+        b.classList.toggle("active", b === btn);
+      });
+      renderPerps();
+    });
+  });
 
   document.getElementById("mirror-form").addEventListener("submit", (e) => {
     e.preventDefault();
@@ -580,7 +667,7 @@
 
   document.getElementById("btn-copy-mirror-cli").addEventListener("click", () => {
     if (!selectedWallet) return;
-    copyText("npx @moni73/sharp-poly-cli@1.2.0 mirror " + selectedWallet, "Copied mirror CLI");
+    copyText("npx @moni73/sharp-poly-cli@1.3.0 mirror " + selectedWallet, "Copied mirror CLI");
   });
 
   function renderWhales() {
@@ -685,7 +772,7 @@
       }, "⚡ Mirror Trade on Sharp"));
 
       const cliBtn = el("button", { class: "btn btn-sm", type: "button" }, "CLI");
-      cliBtn.addEventListener("click", () => copyText("npx @moni73/sharp-poly-cli@1.2.0 mirror " + addr, "Copied mirror CLI"));
+      cliBtn.addEventListener("click", () => copyText("npx @moni73/sharp-poly-cli@1.3.0 mirror " + addr, "Copied mirror CLI"));
       wrap.appendChild(cliBtn);
 
       tdAct.appendChild(wrap);
@@ -851,22 +938,117 @@
     }
   }
 
+  function renderPerps() {
+    const tbody = document.getElementById("perps-body");
+    clear(tbody);
+    const q = searchInput.value.trim().toLowerCase();
+    const rows = perpsData
+      .filter((m) => {
+        if (perpsCategory !== "all" && String(m.category || "").toLowerCase() !== perpsCategory) return false;
+        if (!q) return true;
+        const hay = [m.symbol, m.displaySymbol, m.baseAsset, m.category].join(" ").toLowerCase();
+        return hay.includes(q);
+      })
+      .slice();
+
+    rows.sort((a, b) => {
+      if (perpsSort === "oi") return Number(b.oiUsd || 0) - Number(a.oiUsd || 0);
+      return Math.abs(Number(b.fundingAprPct || 0)) - Math.abs(Number(a.fundingAprPct || 0));
+    });
+
+    if (!rows.length) {
+      const tr = el("tr");
+      tr.appendChild(el("td", { colspan: 8, class: "empty" }, "No matching Polymarket Perps markets right now."));
+      tbody.appendChild(tr);
+      return;
+    }
+
+    for (const m of rows) {
+      const tr = el("tr");
+
+      const tdSym = el("td");
+      tdSym.appendChild(el("div", { class: "q-title mono" }, m.displaySymbol || m.symbol || "—"));
+      const subText = (m.maxLeverage ? m.maxLeverage + "x max" : "Perp") + " · " + (m.fundingInterval || "1h");
+      tdSym.appendChild(el("div", { class: "muted mono" }, subText));
+      tr.appendChild(tdSym);
+
+      const tdCat = el("td");
+      const cat = String(m.category || "other").toLowerCase();
+      const badgeCls =
+        cat === "pre_ipo" ? "b-amber" : cat === "commodity" ? "b-cyan" : cat === "crypto" ? "b-green" : "b-cyan";
+      tdCat.appendChild(el("span", { class: "badge " + badgeCls }, cat.toUpperCase()));
+      tr.appendChild(tdCat);
+
+      const tdPx = el("td", { class: "mono" });
+      tdPx.appendChild(el("div", null, fmtMark(m.markPrice)));
+      tdPx.appendChild(el("div", { class: "muted" }, "idx " + fmtMark(m.indexPrice)));
+      tr.appendChild(tdPx);
+
+      tr.appendChild(el("td", { class: "mono" }, fmtUsd(m.oiUsd)));
+
+      const tdLs = el("td", { class: "mono" });
+      tdLs.appendChild(el("span", { class: "pos" }, String(m.longCount ?? 0) + "L"));
+      tdLs.appendChild(el("span", { class: "muted" }, " / "));
+      tdLs.appendChild(el("span", { class: "neg" }, String(m.shortCount ?? 0) + "S"));
+      tr.appendChild(tdLs);
+
+      const rate1h = Number(m.fundingRate1h || 0) * 100;
+      tr.appendChild(
+        el("td", { class: "mono " + (rate1h >= 0 ? "pos" : "neg") }, (rate1h >= 0 ? "+" : "") + rate1h.toFixed(4) + "%")
+      );
+
+      const apr = Number(m.fundingAprPct || 0);
+      tr.appendChild(
+        el("td", { class: "mono " + (apr >= 0 ? "pos" : "neg") }, (apr >= 0 ? "+" : "") + apr.toFixed(1) + "%")
+      );
+
+      const tdAct = el("td");
+      const wrap = el("div", { class: "actions-inline" });
+      const cliBtn = el("button", { class: "btn btn-sm", type: "button" }, "CLI");
+      cliBtn.addEventListener("click", () =>
+        copyText("npx @moni73/sharp-poly-cli@1.3.0 perps --symbol " + (m.baseAsset || m.symbol), "Copied perps CLI")
+      );
+      wrap.appendChild(cliBtn);
+      wrap.appendChild(
+        el(
+          "a",
+          {
+            class: "btn btn-primary btn-sm",
+            href: "https://funding.monis.dpdns.org/?src=sharp-gh-pages",
+            target: "_blank",
+            rel: "noopener"
+          },
+          "FundingRadar ↗"
+        )
+      );
+      tdAct.appendChild(wrap);
+      tr.appendChild(tdAct);
+
+      tbody.appendChild(tr);
+    }
+  }
+
   function renderAll() {
     renderWhales();
     renderCopyWhales();
     renderDisputes();
+    renderPerps();
   }
 
   async function loadAll() {
     document.getElementById("status-right").textContent = "Refreshing live feeds…";
     try {
-      const [cfgRes, sigRes, lbRes, dispRes] = await Promise.all([
-        fetch(BASE + "/api/builder/config"),
-        fetch(BASE + "/api/signals"),
-        fetch(BASE + "/api/leaderboard/whales?limit=15"),
-        fetch(BASE + "/api/disputes")
+      const fetchJsonSafe = (url) =>
+        fetch(url)
+          .then((r) => (r.ok ? r.json() : null))
+          .catch(() => null);
+      const [cfg, sig, lb, disp, perps] = await Promise.all([
+        fetchJsonSafe(BASE + "/api/builder/config"),
+        fetchJsonSafe(BASE + "/api/signals"),
+        fetchJsonSafe(BASE + "/api/leaderboard/whales?limit=15"),
+        fetchJsonSafe(BASE + "/api/disputes"),
+        fetchJsonSafe(PERPS_API)
       ]);
-      const [cfg, sig, lb, disp] = await Promise.all([cfgRes.json(), sigRes.json(), lbRes.json(), dispRes.json()]);
 
       if (cfg && cfg.ok) {
         document.getElementById("kpi-builder").textContent = (cfg.builderCodeActive ? "ACTIVE · " : "") + cfg.takerFeeBps + "/" + cfg.makerFeeBps + " bps";
@@ -903,6 +1085,26 @@
         document.getElementById("kpi-dispute-vol").textContent = fmtUsd(sum.totalVolumeUsd) + " disputed vol · " + (sum.highTensionCount ?? 0) + " high-tension";
       }
 
+      if (perps && perps.ok) {
+        perpsData = Array.isArray(perps.markets) ? perps.markets : [];
+        perpsStats = perps.stats || {};
+        const totalMkts = Number(perps.totalMarkets ?? perpsStats.totalMarkets ?? perpsData.length);
+        tabPerps.textContent = "🔥 Perps (" + totalMkts + ")";
+        document.getElementById("kpi-perps-oi").textContent = fmtUsd(perpsStats.totalOiUsd);
+        document.getElementById("kpi-perps-sub").textContent =
+          totalMkts + " mkts · top " + (perpsStats.topAbsAprSymbol || "—") + " " + (Number(perpsStats.topAbsAprPct || 0) >= 0 ? "+" : "") + Number(perpsStats.topAbsAprPct || 0).toFixed(0) + "%";
+        const cats = perpsStats.categories || {};
+        document.querySelectorAll("[data-perps-cat]").forEach((btn) => {
+          const key = btn.getAttribute("data-perps-cat");
+          if (key === "all") btn.textContent = "All (" + totalMkts + ")";
+          else if (key === "pre_ipo") btn.textContent = "Pre-IPO (" + (cats.pre_ipo || 0) + ")";
+          else if (key === "commodity") btn.textContent = "Commodity / GPU (" + (cats.commodity || 0) + ")";
+          else if (key === "equity") btn.textContent = "Equity (" + (cats.equity || 0) + ")";
+          else if (key === "index") btn.textContent = "Index (" + (cats.index || 0) + ")";
+          else if (key === "crypto") btn.textContent = "Crypto (" + (cats.crypto || 0) + ")";
+        });
+      }
+
       renderAll();
       document.getElementById("status-right").textContent = "Live updated " + new Date().toISOString().replace("T", " ").slice(0, 19) + " UTC";
     } catch (err) {
@@ -917,6 +1119,7 @@
   const initWallet = params.get("wallet");
   if (initTab === "copy" || initWallet) setTab("copy");
   else if (initTab === "uma") setTab("uma");
+  else if (initTab === "perps") setTab("perps");
 
   loadAll().then(() => {
     if (initWallet && EVM_RE.test(initWallet)) {

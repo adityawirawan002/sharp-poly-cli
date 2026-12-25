@@ -1,7 +1,7 @@
 /**
  * Zero-dependency JSON-RPC 2.0 Stdio MCP Server for @moni73/sharp-poly-cli
  *
- * Exposes 7 Polymarket tools with dynamic Sharp Builder Code attribution:
+ * Exposes 8 Polymarket tools with dynamic Sharp Builder Code attribution:
  *   1. sharp_scan_whales
  *   2. sharp_scan_clusters
  *   3. sharp_scan_uma_disputes
@@ -9,6 +9,7 @@
  *   5. sharp_build_clob_v2_order
  *   6. sharp_top_whales
  *   7. sharp_mirror_wallet
+ *   8. sharp_perps_funding
  */
 import {
   CLOB_API,
@@ -17,6 +18,7 @@ import {
   detectClusters,
   detectWhales,
   fetchJson,
+  fetchPolymarketPerps,
   fetchRecentTrades,
   fetchSharpBuilderConfig,
   fetchTopWhales,
@@ -29,7 +31,7 @@ import {
 
 export const MCP_SERVER_INFO = Object.freeze({
   name: "sharp-polymarket",
-  version: "1.2.0"
+  version: "1.3.0"
 });
 
 export const CLOB_V2_EIP712_TYPES = Object.freeze({
@@ -206,6 +208,46 @@ export const MCP_TOOLS = [
       required: ["address"],
       additionalProperties: false
     }
+  },
+  {
+    name: "sharp_perps_funding",
+    description:
+      "Live Polymarket Perps funding rates, open interest (USD), mark/index prices, and L/S trader counts across 89 perpetual markets (Pre-IPO, GPU/commodity, equity, index, crypto).",
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true
+    },
+    inputSchema: {
+      type: "object",
+      properties: {
+        category: {
+          type: "string",
+          enum: ["all", "pre_ipo", "crypto", "equity", "commodity", "index"],
+          default: "all",
+          description: "Market category filter."
+        },
+        sort: {
+          type: "string",
+          enum: ["apr", "oi"],
+          default: "apr",
+          description: "Sort order: apr (absolute funding APR) or oi (USD open interest)."
+        },
+        symbol: {
+          type: "string",
+          description: "Optional symbol or base asset substring filter (e.g. OPENAI, H100, BTC)."
+        },
+        limit: {
+          type: "integer",
+          minimum: 1,
+          maximum: 100,
+          default: 15,
+          description: "Maximum markets to return (1-100)."
+        }
+      },
+      additionalProperties: false
+    }
   }
 ];
 
@@ -287,6 +329,24 @@ export async function handleMcpMessage(message, { fetchImpl = globalThis.fetch }
           fetchSharpBuilderConfig({ fetchImpl })
         ]);
         return rpcOk(id, toolResult({ ok: true, ...mirror, builder }));
+      }
+
+      if (name === "sharp_perps_funding") {
+        const category = String(args.category || "all").toLowerCase();
+        if (!["all", "pre_ipo", "crypto", "equity", "commodity", "index"].includes(category)) {
+          return rpcErr(id, -32602, "category must be one of: all, pre_ipo, crypto, equity, commodity, index.");
+        }
+        const sort = String(args.sort || "apr").toLowerCase();
+        if (!["apr", "oi"].includes(sort)) {
+          return rpcErr(id, -32602, "sort must be apr or oi.");
+        }
+        const symbol = String(args.symbol || "").trim();
+        const limit = clampInt(args.limit, 15, 1, 100);
+        const [perps, builder] = await Promise.all([
+          fetchPolymarketPerps({ category, sort, symbol, limit, fetchImpl }),
+          fetchSharpBuilderConfig({ fetchImpl })
+        ]);
+        return rpcOk(id, toolResult({ ok: true, ...perps, builder }));
       }
 
       if (name === "sharp_scan_whales") {

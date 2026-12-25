@@ -28,11 +28,13 @@ export const DATA_API_POSITIONS = "https://data-api.polymarket.com/v2/positions"
 export const GAMMA_API_MARKETS = "https://gamma-api.polymarket.com/markets";
 export const CLOB_API = "https://clob.polymarket.com";
 export const SHARP_API_BASE = "https://sharp.monis.dpdns.org";
+export const FUNDING_RADAR_PERPS_API = "https://funding.monis.dpdns.org/api/polymarket-perps";
+export const POLY_PERPS_API = "https://api.perpetuals.polymarket.com";
 export const ZERO_BYTES32 =
   "0x0000000000000000000000000000000000000000000000000000000000000000";
 export const BYTES32_RE = /^0x[0-9a-fA-F]{64}$/;
 export const EVM_ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
-export const USER_AGENT = "sharp-poly-cli/1.2.0 (+https://sharp.monis.dpdns.org)";
+export const USER_AGENT = "sharp-poly-cli/1.3.0 (+https://sharp.monis.dpdns.org)";
 
 export const POLY_EXCHANGES = Object.freeze({
   v2: Object.freeze({
@@ -772,5 +774,201 @@ export async function fetchWalletPositions(
       totalUnrealizedPnlUsd: round2(chosen.reduce((acc, p) => acc + p.cashPnl, 0))
     },
     positions: sliced
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Polymarket Perps Funding & OI Scanner (FundingRadar + Direct API)  */
+/* ------------------------------------------------------------------ */
+
+const VALID_PERPS_CATEGORIES = new Set(["all", "pre_ipo", "crypto", "equity", "commodity", "index"]);
+const VALID_PERPS_SORTS = new Set(["apr", "oi"]);
+
+function parseIntervalHours(raw) {
+  const s = String(raw || "1h").trim().toLowerCase();
+  const m = s.match(/^(\d+(?:\.\d+)?)h$/);
+  const h = m ? Number(m[1]) : Number(s);
+  return Number.isFinite(h) && h > 0 ? h : 1;
+}
+
+function computePerpsStats(allMarkets) {
+  const categories = {};
+  let totalOiUsd = 0;
+  let totalLongCount = 0;
+  let totalShortCount = 0;
+  let topAbs = null;
+  let topPos = null;
+  let topNeg = null;
+  let topOi = null;
+
+  for (const m of allMarkets) {
+    const cat = m.category || "other";
+    categories[cat] = (categories[cat] || 0) + 1;
+    totalOiUsd += toNum(m.oiUsd);
+    totalLongCount += Math.trunc(toNum(m.longCount));
+    totalShortCount += Math.trunc(toNum(m.shortCount));
+    if (!topAbs || Math.abs(m.fundingAprPct) > Math.abs(topAbs.fundingAprPct)) topAbs = m;
+    if (!topPos || m.fundingAprPct > topPos.fundingAprPct) topPos = m;
+    if (!topNeg || m.fundingAprPct < topNeg.fundingAprPct) topNeg = m;
+    if (!topOi || m.oiUsd > topOi.oiUsd) topOi = m;
+  }
+
+  return {
+    totalMarkets: allMarkets.length,
+    totalOiUsd: round2(totalOiUsd),
+    totalLongCount,
+    totalShortCount,
+    categories,
+    topAbsAprSymbol: topAbs?.symbol || null,
+    topAbsAprPct: topAbs ? topAbs.fundingAprPct : 0,
+    topPositiveAprSymbol: topPos?.symbol || null,
+    topPositiveAprPct: topPos ? topPos.fundingAprPct : 0,
+    topNegativeAprSymbol: topNeg?.symbol || null,
+    topNegativeAprPct: topNeg ? topNeg.fundingAprPct : 0,
+    topOiSymbol: topOi?.symbol || null,
+    topOiUsd: topOi ? topOi.oiUsd : 0
+  };
+}
+
+function filterAndSortPerps(markets, { category = "all", sort = "apr", symbol = "", limit = 25 } = {}) {
+  const symQuery = String(symbol || "").trim().toLowerCase();
+  const filtered = markets.filter((m) => {
+    if (category !== "all" && String(m.category || "").toLowerCase() !== category) return false;
+    if (symQuery) {
+      const hay = `${m.symbol || ""} ${m.displaySymbol || ""} ${m.baseAsset || ""}`.toLowerCase();
+      if (!hay.includes(symQuery)) return false;
+    }
+    return true;
+  });
+  filtered.sort((a, b) => {
+    if (sort === "oi") return toNum(b.oiUsd) - toNum(a.oiUsd) || Math.abs(toNum(b.fundingAprPct)) - Math.abs(toNum(a.fundingAprPct));
+    return Math.abs(toNum(b.fundingAprPct)) - Math.abs(toNum(a.fundingAprPct)) || toNum(b.oiUsd) - toNum(a.oiUsd);
+  });
+  return filtered.slice(0, limit);
+}
+
+export async function fetchPolymarketPerps({
+  category = "all",
+  sort = "apr",
+  symbol = "",
+  limit = 25,
+  fetchImpl = globalThis.fetch
+} = {}) {
+  const cat = String(category || "all").trim().toLowerCase();
+  const normCat = VALID_PERPS_CATEGORIES.has(cat) ? cat : "all";
+  const normSort = VALID_PERPS_SORTS.has(String(sort || "apr").trim().toLowerCase())
+    ? String(sort || "apr").trim().toLowerCase()
+    : "apr";
+  const sym = String(symbol || "").trim();
+  const cap = Math.min(100, Math.max(1, Math.trunc(Number(limit) || 25)));
+
+  // Primary: FundingRadar normalized Polymarket Perps endpoint
+  try {
+    const url = new URL(FUNDING_RADAR_PERPS_API);
+    if (normCat !== "all") url.searchParams.set("category", normCat);
+    url.searchParams.set("sort", normSort);
+    url.searchParams.set("limit", sym ? "100" : String(cap));
+    const data = await fetchJson(url.toString(), { fetchImpl, timeoutMs: 12000 });
+    if (data && data.ok && Array.isArray(data.markets)) {
+      const markets = filterAndSortPerps(data.markets, {
+        category: normCat,
+        sort: normSort,
+        symbol: sym,
+        limit: cap
+      });
+      return {
+        venue: "polymarket_perps",
+        venueLabel: data.venueLabel || "Polymarket Perps",
+        source: "funding_radar",
+        isDex: true,
+        fundingInterval: data.fundingInterval || "1h",
+        fetchedAt: data.fetchedAt || new Date().toISOString(),
+        totalMarkets: Number(data.totalMarkets ?? data.stats?.totalMarkets ?? data.markets.length),
+        count: markets.length,
+        category: normCat,
+        sort: normSort,
+        symbol: sym || null,
+        stats: data.stats || computePerpsStats(data.markets),
+        markets
+      };
+    }
+  } catch {
+    /* fall through to direct Polymarket Perpetuals API */
+  }
+
+  // Fallback: direct Polymarket Perpetuals v1 public info endpoints
+  const [instrumentsRaw, tickersRaw] = await Promise.all([
+    fetchJson(`${POLY_PERPS_API}/v1/info/instruments`, { fetchImpl, timeoutMs: 12000 }),
+    fetchJson(`${POLY_PERPS_API}/v1/info/tickers`, { fetchImpl, timeoutMs: 12000 })
+  ]);
+  const instruments = Array.isArray(instrumentsRaw) ? instrumentsRaw : Array.isArray(instrumentsRaw?.data) ? instrumentsRaw.data : [];
+  const tickers = Array.isArray(tickersRaw) ? tickersRaw : Array.isArray(tickersRaw?.data) ? tickersRaw.data : [];
+
+  const tickById = new Map();
+  const tickBySym = new Map();
+  for (const t of tickers) {
+    if (t.instrument_id !== undefined && t.instrument_id !== null) tickById.set(Number(t.instrument_id), t);
+    if (t.symbol) tickBySym.set(String(t.symbol).toUpperCase(), t);
+  }
+
+  const allMarkets = instruments.map((inst) => {
+    const id = Number(inst.instrument_id);
+    const symbolStr = String(inst.symbol || "").trim();
+    const tick = tickById.get(id) || tickBySym.get(symbolStr.toUpperCase()) || {};
+    const markPrice = toNum(tick.mark_price);
+    const indexPrice = toNum(tick.index_price);
+    const lastPrice = toNum(tick.last_price);
+    const openInterestBase = toNum(tick.open_interest);
+    const refPrice = markPrice || indexPrice || lastPrice;
+    const oiUsd = round2(openInterestBase * refPrice);
+    const fundingRate1h = toNum(tick.funding_rate);
+    const fundingInterval = String(inst.funding_interval || "1h");
+    const intervalHours = parseIntervalHours(fundingInterval);
+    const fundingAprPct = round2(fundingRate1h * (24 / intervalHours) * 365 * 100);
+    return {
+      instrumentId: Number.isFinite(id) ? id : null,
+      symbol: symbolStr,
+      displaySymbol: String(inst.display_symbol || symbolStr),
+      baseAsset: String(inst.base_asset || symbolStr.split("-")[0] || ""),
+      category: String(inst.category || "other").toLowerCase(),
+      markPrice,
+      indexPrice,
+      lastPrice,
+      openInterestBase,
+      oiUsd,
+      longCount: Math.trunc(toNum(tick.long_count)),
+      shortCount: Math.trunc(toNum(tick.short_count)),
+      fundingRate1h,
+      fundingAprPct,
+      fundingInterval,
+      intervalHours,
+      maxLeverage: toNum(inst.max_leverage),
+      nextFunding: tick.next_funding ?? null,
+      timestamp: tick.timestamp ?? Date.now()
+    };
+  });
+
+  const stats = computePerpsStats(allMarkets);
+  const markets = filterAndSortPerps(allMarkets, {
+    category: normCat,
+    sort: normSort,
+    symbol: sym,
+    limit: cap
+  });
+
+  return {
+    venue: "polymarket_perps",
+    venueLabel: "Polymarket Perps",
+    source: "polymarket_perps_direct",
+    isDex: true,
+    fundingInterval: "1h",
+    fetchedAt: new Date().toISOString(),
+    totalMarkets: allMarkets.length,
+    count: markets.length,
+    category: normCat,
+    sort: normSort,
+    symbol: sym || null,
+    stats,
+    markets
   };
 }

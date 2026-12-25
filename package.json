@@ -1,8 +1,8 @@
 {
   "name": "@moni73/sharp-poly-cli",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "mcpName": "io.github.adityawirawan002/sharp-polymarket",
-  "description": "Zero-dependency Polymarket CLOB V2 whale scanner, wallet convergence cluster detector, UMA OracleWatch dispute radar, orderbook EV/Kelly calculator, non-custodial CLOB V2 order router, and stdio MCP server.",
+  "description": "Zero-dependency Polymarket CLOB V2 whale scanner, Polymarket Perps funding & OI radar (89 Pre-IPO/GPU/Equity/Crypto markets), wallet convergence cluster detector, UMA OracleWatch dispute radar, orderbook EV/Kelly calculator, non-custodial CLOB V2 order router, and 8-tool stdio MCP server.",
   "type": "module",
   "license": "MIT",
   "author": "Moni <adityawirawan002>",
@@ -16,6 +16,9 @@
   },
   "keywords": [
     "polymarket",
+    "polymarket-perps",
+    "perps",
+    "funding-rates",
     "clob",
     "clob-v2",
     "prediction-markets",

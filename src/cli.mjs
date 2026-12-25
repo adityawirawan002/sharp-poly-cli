@@ -8,6 +8,7 @@ import {
   detectWhales,
   executeClobV2Order,
   fetchJson,
+  fetchPolymarketPerps,
   fetchRecentTrades,
   fetchSharpBuilderConfig,
   fetchTopWhales,
@@ -39,6 +40,9 @@ COMMANDS
   uma        UMA Optimistic Oracle (OracleWatch) dispute & challenge-window spread radar
              Options: --status <all|disputed|proposed> --limit <15> --json
 
+  perps      Live Polymarket Perps funding rates, OI & L/S counts (89 markets: Pre-IPO, GPU/commodity, equity, index, crypto)
+             Options: --category <all|pre_ipo|crypto|equity|commodity|index> --sort <apr|oi> --symbol <sym> --limit <15> --watch <sec> --json
+
   book       Live CLOB V2 orderbook depth, VWAP slippage & optional EV/Kelly calculator
              Usage: sharp-poly book <tokenId|slug> [--outcome Yes] [--usd 100] [--side BUY|SELL] [--prob 0.65] [--json]
 
@@ -48,7 +52,7 @@ COMMANDS
 
   builder    Show live Sharp Builder Attribution status, transparent fee schedule (15/5 bps), and CLOB V2 contracts
 
-  mcp        Run zero-dependency JSON-RPC 2.0 stdio MCP server (7 Polymarket tools for Claude, Cursor, VS Code)
+  mcp        Run zero-dependency JSON-RPC 2.0 stdio MCP server (8 Polymarket tools for Claude, Cursor, VS Code)
 
 EXAMPLES
   npx @moni73/sharp-poly-cli whales --min-usd 5000 --limit 10
@@ -56,6 +60,7 @@ EXAMPLES
   npx @moni73/sharp-poly-cli mirror 0xad5353afe30c2da57709e2704ef3ccdcf67eef24
   npx @moni73/sharp-poly-cli clusters --min-wallets 3
   npx @moni73/sharp-poly-cli uma --status disputed
+  npx @moni73/sharp-poly-cli perps --category pre_ipo --limit 10
   npx @moni73/sharp-poly-cli book <tokenId> --usd 250 --prob 0.62
   npx @moni73/sharp-poly-cli trade --slug <market-slug> --side BUY --price 0.52 --usd 25
   npx @moni73/sharp-poly-cli mcp
@@ -111,6 +116,47 @@ function ago(ts) {
   if (s < 60) return `${s}s`;
   if (s < 3600) return `${Math.round(s / 60)}m`;
   return `${(s / 3600).toFixed(1)}h`;
+}
+
+function fmtPrice(p) {
+  const v = Number(p || 0);
+  if (!Number.isFinite(v) || v === 0) return "$0";
+  if (v >= 1000) return `$${v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  if (v >= 1) return `$${v.toFixed(2)}`;
+  return `$${v.toFixed(4)}`;
+}
+
+async function cmdPerps(flags, io) {
+  const category = String(flags.category || "all").toLowerCase();
+  const sort = String(flags.sort || "apr").toLowerCase();
+  const symbol = String(flags.symbol || "").trim();
+  const limit = Number(flags.limit ?? 15);
+  const data = await fetchPolymarketPerps({ category, sort, symbol, limit });
+  if (flags.json) {
+    io.log(JSON.stringify({ ok: true, ...data }, null, 2));
+    return;
+  }
+  const totalOi = usd(data.stats?.totalOiUsd || 0);
+  io.log(
+    `POLYMARKET PERPS · ${data.count}/${data.totalMarkets} markets (cat=${data.category}, sort=${data.sort}, total OI=${totalOi})\n`
+  );
+  if (!data.markets.length) {
+    io.log("No Polymarket Perps markets matched the current filter.");
+    return;
+  }
+  io.log(
+    `${"SYMBOL".padEnd(14)} ${"CATEGORY".padEnd(10)} ${"MARK".padStart(10)} ${"OI USD".padStart(10)} ${"L/S".padStart(9)} ${"1H RATE".padStart(10)} ${"APR".padStart(9)}`
+  );
+  for (const m of data.markets) {
+    const rate1hPct = Number(m.fundingRate1h || 0) * 100;
+    const rate1hStr = `${rate1hPct >= 0 ? "+" : ""}${rate1hPct.toFixed(4)}%`;
+    const apr = Number(m.fundingAprPct || 0);
+    const aprStr = `${apr >= 0 ? "+" : ""}${apr.toFixed(1)}%`;
+    const ls = `${m.longCount ?? 0}/${m.shortCount ?? 0}`;
+    io.log(
+      `${trunc(m.symbol, 14).padEnd(14)} ${trunc(m.category, 10).padEnd(10)} ${fmtPrice(m.markPrice).padStart(10)} ${usd(m.oiUsd).padStart(10)} ${ls.padStart(9)} ${rate1hStr.padStart(10)} ${aprStr.padStart(9)}`
+    );
+  }
 }
 
 async function cmdTopWhales(flags, io) {
@@ -357,6 +403,7 @@ export async function runCli(argv, io = console) {
     else if (command === "mirror") await cmdMirror(positionals, flags, io);
     else if (command === "clusters") await cmdClusters(flags, io);
     else if (command === "uma") await cmdUma(flags, io);
+    else if (command === "perps") await cmdPerps(flags, io);
     else if (command === "book") await cmdBook(positionals, flags, io);
     else if (command === "trade") await cmdTrade(flags, io);
     else if (command === "builder") await cmdBuilder(flags, io);
@@ -364,7 +411,7 @@ export async function runCli(argv, io = console) {
   };
 
   const watchSec = Number(flags.watch || 0);
-  if (watchSec > 0 && ["whales", "top-whales", "top", "mirror", "clusters", "uma"].includes(command)) {
+  if (watchSec > 0 && ["whales", "top-whales", "top", "mirror", "clusters", "uma", "perps"].includes(command)) {
     while (true) {
       await runOnce();
       io.log(`\n--- refreshing in ${watchSec}s (Ctrl+C to stop) ---\n`);

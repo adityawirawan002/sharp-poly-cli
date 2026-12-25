@@ -17,6 +17,7 @@ import {
   computeClobV2Amounts,
   detectClusters,
   detectWhales,
+  fetchPolymarketPerps,
   normalizeUmaMarket,
   prepareClobV2Order
 } from "../src/polymarket.mjs";
@@ -185,7 +186,7 @@ test("parseArgs and CLI help output work cleanly", async () => {
   assert.match(lines.join("\n"), /sharp-poly mcp|mcp\s+Run zero-dependency/);
 });
 
-test("MCP stdio server exposes all 7 Polymarket tools and executes them with dynamic builder config", async () => {
+test("MCP stdio server exposes all 8 Polymarket tools and executes them with dynamic builder config", async () => {
   const activeCode = "0xa5fb30003b1d2a747f6bfe19a75976b0ef9641641d351e20ee205c81adad1a88";
   const now = Math.floor(Date.now() / 1000);
   const mockFetch = async (url) => {
@@ -281,6 +282,68 @@ test("MCP stdio server exposes all 7 Polymarket tools and executes them with dyn
         { status: 200 }
       );
     }
+    if (u.includes("/api/polymarket-perps")) {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          venue: "polymarket_perps",
+          venueLabel: "Polymarket Perps",
+          isDex: true,
+          fundingInterval: "1h",
+          fetchedAt: "2026-12-25T20:00:00.000Z",
+          totalMarkets: 89,
+          count: 2,
+          stats: {
+            totalMarkets: 89,
+            totalOiUsd: 34870000,
+            totalLongCount: 6297,
+            totalShortCount: 2429,
+            categories: { pre_ipo: 9, commodity: 8, crypto: 28, equity: 38, index: 6 }
+          },
+          markets: [
+            {
+              instrumentId: 102,
+              symbol: "OPENAI-USD",
+              displaySymbol: "OPENAI-USD",
+              baseAsset: "OPENAI",
+              category: "pre_ipo",
+              markPrice: 1500.9,
+              indexPrice: 1493.44,
+              lastPrice: 1502.3,
+              openInterestBase: 375.96,
+              oiUsd: 564280.09,
+              longCount: 115,
+              shortCount: 89,
+              fundingRate1h: 0.00027597,
+              fundingAprPct: 241.75,
+              fundingInterval: "1h",
+              intervalHours: 1,
+              maxLeverage: 10
+            },
+            {
+              instrumentId: 99,
+              symbol: "H100-USD",
+              displaySymbol: "H100-USD",
+              baseAsset: "H100",
+              category: "commodity",
+              markPrice: 2.665,
+              indexPrice: 2.69,
+              lastPrice: 2.667,
+              openInterestBase: 17052.78,
+              oiUsd: 45445.68,
+              longCount: 34,
+              shortCount: 29,
+              fundingRate1h: -0.00046137,
+              fundingAprPct: -404.16,
+              fundingInterval: "1h",
+              intervalHours: 1,
+              maxLeverage: 3
+            }
+          ]
+        }),
+        { status: 200 }
+      );
+    }
     if (u.includes("/book")) {
       return new Response(
         JSON.stringify({
@@ -303,13 +366,13 @@ test("MCP stdio server exposes all 7 Polymarket tools and executes them with dyn
 
   const init = await handleMcpMessage({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }, { fetchImpl: mockFetch });
   assert.equal(init.result.protocolVersion, "2025-03-26");
-  assert.equal(init.result.serverInfo.version, "1.2.0");
+  assert.equal(init.result.serverInfo.version, "1.3.0");
 
   const notif = await handleMcpMessage({ jsonrpc: "2.0", method: "notifications/initialized" }, { fetchImpl: mockFetch });
   assert.equal(notif, null);
 
   const list = await handleMcpMessage({ jsonrpc: "2.0", id: 2, method: "tools/list" }, { fetchImpl: mockFetch });
-  assert.equal(list.result.tools.length, 7);
+  assert.equal(list.result.tools.length, 8);
   assert.deepEqual(
     list.result.tools.map((t) => t.name),
     [
@@ -319,10 +382,11 @@ test("MCP stdio server exposes all 7 Polymarket tools and executes them with dyn
       "sharp_orderbook_sizing",
       "sharp_build_clob_v2_order",
       "sharp_top_whales",
-      "sharp_mirror_wallet"
+      "sharp_mirror_wallet",
+      "sharp_perps_funding"
     ]
   );
-  assert.equal(MCP_TOOLS.length, 7);
+  assert.equal(MCP_TOOLS.length, 8);
 
   const whales = await handleMcpMessage(
     { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "sharp_scan_whales", arguments: { min_usd: 2500, limit: 5 } } },
@@ -393,6 +457,32 @@ test("MCP stdio server exposes all 7 Polymarket tools and executes them with dyn
   );
   assert.equal(badMirror.error.code, -32602);
 
+  const perpsRes = await handleMcpMessage(
+    {
+      jsonrpc: "2.0",
+      id: 91,
+      method: "tools/call",
+      params: { name: "sharp_perps_funding", arguments: { category: "pre_ipo", sort: "oi", limit: 5 } }
+    },
+    { fetchImpl: mockFetch }
+  );
+  assert.equal(perpsRes.result.structuredContent.ok, true);
+  assert.equal(perpsRes.result.structuredContent.source, "funding_radar");
+  assert.equal(perpsRes.result.structuredContent.count, 1);
+  assert.equal(perpsRes.result.structuredContent.markets[0].symbol, "OPENAI-USD");
+  assert.equal(perpsRes.result.structuredContent.builder.builderCode, activeCode);
+
+  const badPerpsCat = await handleMcpMessage(
+    {
+      jsonrpc: "2.0",
+      id: 92,
+      method: "tools/call",
+      params: { name: "sharp_perps_funding", arguments: { category: "invalid_cat" } }
+    },
+    { fetchImpl: mockFetch }
+  );
+  assert.equal(badPerpsCat.error.code, -32602);
+
   // Stdio transport round-trip (NDJSON)
   const inp = new PassThrough();
   const out = new PassThrough();
@@ -408,5 +498,46 @@ test("MCP stdio server exposes all 7 Polymarket tools and executes them with dyn
   const lines = collected.trim().split("\n").map((l) => JSON.parse(l));
   assert.equal(lines.length, 2);
   assert.equal(lines[0].id, 10);
-  assert.equal(lines[1].result.tools.length, 7);
+  assert.equal(lines[1].result.tools.length, 8);
+});
+
+test("fetchPolymarketPerps falls back to direct Polymarket Perpetuals v1 API when FundingRadar is unavailable", async () => {
+  const fallbackFetch = async (url) => {
+    const u = String(url);
+    if (u.includes("funding.monis.dpdns.org")) {
+      return new Response("upstream unavailable", { status: 503 });
+    }
+    if (u.includes("/v1/info/instruments")) {
+      return new Response(
+        JSON.stringify([
+          { instrument_id: 102, symbol: "OPENAI-USD", display_symbol: "OPENAI-USD", base_asset: "OPENAI", category: "pre_ipo", funding_interval: "1h", max_leverage: 10 },
+          { instrument_id: 99, symbol: "H100-USD", display_symbol: "H100-USD", base_asset: "H100", category: "commodity", funding_interval: "1h", max_leverage: 3 }
+        ]),
+        { status: 200 }
+      );
+    }
+    if (u.includes("/v1/info/tickers")) {
+      return new Response(
+        JSON.stringify([
+          { instrument_id: 102, symbol: "OPENAI-USD", mark_price: "1500", index_price: "1495", last_price: "1501", open_interest: "400", long_count: 120, short_count: 80, funding_rate: "0.00025" },
+          { instrument_id: 99, symbol: "H100-USD", mark_price: "2.5", index_price: "2.55", last_price: "2.5", open_interest: "20000", long_count: 35, short_count: 25, funding_rate: "-0.0004" }
+        ]),
+        { status: 200 }
+      );
+    }
+    return new Response("not found", { status: 404 });
+  };
+
+  const byApr = await fetchPolymarketPerps({ sort: "apr", limit: 10, fetchImpl: fallbackFetch });
+  assert.equal(byApr.source, "polymarket_perps_direct");
+  assert.equal(byApr.totalMarkets, 2);
+  assert.equal(byApr.markets[0].symbol, "H100-USD");
+  assert.equal(byApr.markets[0].fundingAprPct, -350.4);
+  assert.equal(byApr.markets[1].symbol, "OPENAI-USD");
+  assert.equal(byApr.markets[1].oiUsd, 600000);
+
+  const byOiPreIpo = await fetchPolymarketPerps({ category: "pre_ipo", sort: "oi", symbol: "open", fetchImpl: fallbackFetch });
+  assert.equal(byOiPreIpo.count, 1);
+  assert.equal(byOiPreIpo.markets[0].symbol, "OPENAI-USD");
+  assert.equal(byOiPreIpo.stats.totalOiUsd, 650000);
 });

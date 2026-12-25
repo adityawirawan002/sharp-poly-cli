@@ -7,13 +7,14 @@ Zero-dependency Node.js CLI for Polymarket traders, quants, and copy-traders:
 - **Live Wallet Mirror** (`mirror <0x...>`) — inspects any Polymarket wallet's open positions (market, outcome, tokenId, avg/live price, unrealized PnL) with 1-line CLOB V2 copy commands.
 - **Multi-Wallet Convergence Detector** (`clusters`) — detects 3+ distinct wallets piling into the same outcome within a sliding window.
 - **UMA OracleWatch Dispute Radar** (`uma`) — tracks live `disputed` and `proposed` Optimistic Oracle markets, dispute rounds, UMA bonds, and challenge-window spreads.
+- **Polymarket Perps Funding & OI Radar** (`perps`) — scans all 89 live Polymarket Perpetuals markets across `pre_ipo` (OPENAI, ANTHROPIC, SPACEX, ANDURIL), `commodity`/GPU (H100, B300, GOLD), `equity`, `index`, and `crypto` with mark prices, USD open interest, Long/Short trader counts, 1h funding rates, and annualized APRs.
 - **CLOB V2 Orderbook Depth, VWAP Slippage & EV/Kelly Calculator** (`book`) — walks real bids/asks for any USD size, computes slippage bps, and calculates edge & quarter-Kelly sizing when given `--prob`.
 - **Non-Custodial CLOB V2 Order Router** (`trade`) — zero-dependency local Keccak-256 + secp256k1 EIP-712 `ClobAuth` & CLOB V2 `Order` signing (`Protocol V2` domain v3 + `CTF` / `NegRisk` domain v2). **Dry-run by default**; private keys (`POLY_PRIVATE_KEY`) never leave your machine.
-- **Built-in Stdio MCP Server** (`mcp`) — zero-dependency JSON-RPC 2.0 Model Context Protocol server exposing all 7 Polymarket tools (`sharp_scan_whales`, `sharp_top_whales`, `sharp_mirror_wallet`, `sharp_scan_clusters`, `sharp_scan_uma_disputes`, `sharp_orderbook_sizing`, `sharp_build_clob_v2_order`) for Claude Desktop, Cursor, Windsurf, and VS Code.
+- **Built-in Stdio MCP Server** (`mcp`) — zero-dependency JSON-RPC 2.0 Model Context Protocol server exposing all 8 Polymarket tools (`sharp_scan_whales`, `sharp_top_whales`, `sharp_mirror_wallet`, `sharp_scan_clusters`, `sharp_scan_uma_disputes`, `sharp_orderbook_sizing`, `sharp_build_clob_v2_order`, `sharp_perps_funding`) for Claude Desktop, Cursor, Windsurf, and VS Code.
 
 Web Terminal & Telegram Mini-App: **[sharp.monis.dpdns.org](https://sharp.monis.dpdns.org)** (`https://sharp.monis.dpdns.org/tma`)
 
-Live GitHub Pages App (Whales, Copy Whales Mirror, UMA Disputes & 1-Click CLI/MCP): **[adityawirawan002.github.io/sharp-poly-cli](https://adityawirawan002.github.io/sharp-poly-cli/)**
+Live GitHub Pages App (Whales, Copy Whales Mirror, UMA Disputes, Live Perps (89) & 1-Click CLI/MCP): **[adityawirawan002.github.io/sharp-poly-cli](https://adityawirawan002.github.io/sharp-poly-cli/)**
 
 ## Quick Start
 
@@ -24,6 +25,7 @@ npx @moni73/sharp-poly-cli top-whales --period week --limit 10
 npx @moni73/sharp-poly-cli mirror 0xad5353afe30c2da57709e2704ef3ccdcf67eef24
 npx @moni73/sharp-poly-cli clusters --min-wallets 3
 npx @moni73/sharp-poly-cli uma --status disputed
+npx @moni73/sharp-poly-cli perps --category pre_ipo --sort apr --limit 10
 npx @moni73/sharp-poly-cli book <tokenId-or-market-slug> --usd 250 --prob 0.62
 npx @moni73/sharp-poly-cli builder
 npx @moni73/sharp-poly-cli mcp
@@ -54,6 +56,7 @@ Exposed tools:
 - `sharp_scan_uma_disputes` — UMA Optimistic Oracle dispute radar
 - `sharp_orderbook_sizing` — Live CLOB V2 orderbook depth, VWAP slippage & Quarter-Kelly sizing
 - `sharp_build_clob_v2_order` — Unsigned EIP-712 CLOB V2 Order payload with Sharp's live builderCode (15/5 bps disclosure)
+- `sharp_perps_funding` — Live Polymarket Perps funding rates, OI & L/S counts across 89 markets (Pre-IPO, GPU/commodity, equity, index, crypto)
 
 Or install globally:
 

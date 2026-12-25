@@ -1,9 +1,9 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.adityawirawan002/sharp-polymarket",
-  "title": "Sharp — Polymarket CLOB V2 Whale, Cluster, UMA Oracle & Order Router MCP",
-  "description": "Zero-dep Polymarket whale scanner, cluster detector, UMA OracleWatch & CLOB V2 order builder.",
-  "version": "1.2.0",
+  "title": "Sharp — Polymarket CLOB V2 Whale, Perps Funding, UMA Oracle & Order MCP",
+  "description": "Polymarket whale scanner, Perps funding (89 markets), UMA OracleWatch & CLOB V2 order MCP.",
+  "version": "1.3.0",
   "websiteUrl": "https://sharp.monis.dpdns.org",
   "repository": {
     "url": "https://github.com/adityawirawan002/sharp-poly-cli",
@@ -13,7 +13,7 @@
     {
       "registryType": "npm",
       "identifier": "@moni73/sharp-poly-cli",
-      "version": "1.2.0",
+      "version": "1.3.0",
       "transport": {
         "type": "stdio"
       },
