@@ -1,0 +1,299 @@
+/**
+ * CLI runner for @moni73/sharp-poly-cli
+ */
+import {
+  CLOB_API,
+  analyzeOrderbook,
+  detectClusters,
+  detectWhales,
+  executeClobV2Order,
+  fetchJson,
+  fetchRecentTrades,
+  fetchSharpBuilderConfig,
+  fetchUmaDisputes,
+  prepareClobV2Order,
+  resolveAssetId
+} from "./polymarket.mjs";
+
+const HELP = `sharp-poly — Polymarket CLOB V2 Whale Radar, UMA OracleWatch & Non-Custodial Trader CLI
+
+USAGE
+  sharp-poly <command> [options]
+
+COMMANDS
+  whales     Live Polymarket whale print scanner
+             Options: --min-usd <2500> --limit <15> --pages <2> --watch <sec> --json
+
+  clusters   Multi-wallet smart-money convergence detector (3+ wallets, sliding window)
+             Options: --min-wallets <3> --window <3600> --min-usd <1000> --limit <10> --json
+
+  uma        UMA Optimistic Oracle (OracleWatch) dispute & challenge-window spread radar
+             Options: --status <all|disputed|proposed> --limit <15> --json
+
+  book       Live CLOB V2 orderbook depth, VWAP slippage & optional EV/Kelly calculator
+             Usage: sharp-poly book <tokenId|slug> [--outcome Yes] [--usd 100] [--side BUY|SELL] [--prob 0.65] [--json]
+
+  trade      Non-custodial CLOB V2 order builder & router (dry-run by default; --execute signs locally via POLY_PRIVATE_KEY)
+             Usage: sharp-poly trade --token <id>|--slug <slug> --side BUY|SELL --price <0.52> --usd <25>|--shares <50>
+             Options: --outcome <Yes> --type <GTC|FAK> --sig-type <0|1|2> --maker <0x...> --builder-code <0x...> --execute --json
+
+  builder    Show live Sharp Builder Attribution status, transparent fee schedule (15/5 bps), and CLOB V2 contracts
+
+EXAMPLES
+  npx @moni73/sharp-poly-cli whales --min-usd 5000 --limit 10
+  npx @moni73/sharp-poly-cli clusters --min-wallets 3
+  npx @moni73/sharp-poly-cli uma --status disputed
+  npx @moni73/sharp-poly-cli book <tokenId> --usd 250 --prob 0.62
+  npx @moni73/sharp-poly-cli trade --slug <market-slug> --side BUY --price 0.52 --usd 25
+
+TRANSPARENCY
+  100% non-custodial. Private keys (POLY_PRIVATE_KEY) are only used locally when --execute is passed and never leave your machine.
+  Routed orders attach Sharp's Polymarket CLOB V2 builder code (15 bps taker / 5 bps maker) unless overridden with --builder-code.
+  Web dashboard & Telegram Mini-App: https://sharp.monis.dpdns.org
+`;
+
+export function parseArgs(argv) {
+  const positionals = [];
+  const flags = {};
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "-h" || arg === "--help") {
+      flags.help = true;
+    } else if (arg.startsWith("--")) {
+      const eq = arg.indexOf("=");
+      if (eq !== -1) {
+        flags[arg.slice(2, eq)] = arg.slice(eq + 1);
+      } else {
+        const key = arg.slice(2);
+        const next = argv[i + 1];
+        if (next !== undefined && !next.startsWith("--")) {
+          flags[key] = next;
+          i += 1;
+        } else {
+          flags[key] = true;
+        }
+      }
+    } else {
+      positionals.push(arg);
+    }
+  }
+  return { command: positionals[0] || "help", positionals: positionals.slice(1), flags };
+}
+
+function usd(n) {
+  const v = Number(n || 0);
+  if (v >= 1_000_000) return `$${(v / 1_000_000).toFixed(2)}M`;
+  if (v >= 10_000) return `$${(v / 1_000).toFixed(1)}k`;
+  return `$${v.toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
+}
+
+function trunc(str, max) {
+  const s = String(str || "");
+  return s.length > max ? `${s.slice(0, max - 1)}…` : s;
+}
+
+function ago(ts) {
+  const s = Math.max(0, Math.floor(Date.now() / 1000) - Number(ts || 0));
+  if (s < 60) return `${s}s`;
+  if (s < 3600) return `${Math.round(s / 60)}m`;
+  return `${(s / 3600).toFixed(1)}h`;
+}
+
+async function cmdWhales(flags, io) {
+  const minUsd = Number(flags["min-usd"] ?? 2500);
+  const limit = Number(flags.limit ?? 15);
+  const pages = Number(flags.pages ?? 2);
+  const trades = await fetchRecentTrades({ pages });
+  const whales = detectWhales(trades, { minUsd, limit });
+  if (flags.json) {
+    io.log(JSON.stringify({ ok: true, scanned: trades.length, count: whales.length, whales }, null, 2));
+    return;
+  }
+  io.log(`SHARP WHALES · ${whales.length} prints >= ${usd(minUsd)} (scanned ${trades.length} trades)\n`);
+  if (!whales.length) {
+    io.log("No whale prints cleared the threshold in this window.");
+    return;
+  }
+  for (const w of whales) {
+    const wallet = w.wallet ? `${w.wallet.slice(0, 6)}…${w.wallet.slice(-4)}` : "anon";
+    io.log(
+      `${w.side.padEnd(4)} ${usd(w.notionalUsd).padStart(9)}  @${w.price.toFixed(3)}  ${ago(w.ts).padStart(4)}  ${wallet}  [${trunc(w.outcome, 12)}] ${trunc(w.title, 54)}`
+    );
+  }
+}
+
+async function cmdClusters(flags, io) {
+  const minWallets = Number(flags["min-wallets"] ?? 3);
+  const windowSeconds = Number(flags.window ?? 3600);
+  const minTotalUsd = Number(flags["min-usd"] ?? 1000);
+  const limit = Number(flags.limit ?? 10);
+  const pages = Number(flags.pages ?? 3);
+  const trades = await fetchRecentTrades({ pages });
+  const clusters = detectClusters(trades, { minWallets, windowSeconds, minTotalUsd, limit });
+  if (flags.json) {
+    io.log(JSON.stringify({ ok: true, scanned: trades.length, count: clusters.length, clusters }, null, 2));
+    return;
+  }
+  io.log(`SHARP CLUSTERS · ${clusters.length} convergences (>=${minWallets} wallets / ${windowSeconds}s)\n`);
+  if (!clusters.length) {
+    io.log("No multi-wallet convergence clusters detected in the current window.");
+    return;
+  }
+  for (const c of clusters) {
+    io.log(
+      `${String(c.walletCount).padStart(2)}w  ${c.side.padEnd(4)} ${usd(c.totalUsd).padStart(9)}  @${c.avgPrice.toFixed(3)}  ${Math.round(c.windowSeconds / 60)}m  [${trunc(c.outcome, 12)}] ${trunc(c.title, 50)}`
+    );
+  }
+}
+
+async function cmdUma(flags, io) {
+  const status = String(flags.status || "all").toLowerCase();
+  const limit = Number(flags.limit ?? 15);
+  const markets = await fetchUmaDisputes({ status, limit });
+  if (flags.json) {
+    io.log(JSON.stringify({ ok: true, count: markets.length, markets }, null, 2));
+    return;
+  }
+  io.log(`UMA ORACLEWATCH · ${markets.length} active disputed/proposed markets\n`);
+  if (!markets.length) {
+    io.log("No active UMA disputes or proposals found.");
+    return;
+  }
+  for (const m of markets) {
+    io.log(
+      `[${m.status.toUpperCase().padEnd(8)}] score=${String(m.disputeScore).padStart(2)}  YES=${(m.yesPrice * 100).toFixed(1)}%  spread=${m.challengeSpreadPct.toFixed(1)}%  vol=${usd(m.volumeUsd).padStart(8)}  ${trunc(m.question, 54)}`
+    );
+  }
+}
+
+async function cmdBook(positionals, flags, io) {
+  const target = positionals[0] || flags.token || flags.slug || "";
+  if (!target) throw new Error("Usage: sharp-poly book <tokenId|slug> [--outcome Yes] [--usd 100] [--prob 0.65]");
+  const isNum = /^\d{1,90}$/.test(target);
+  const resolved = await resolveAssetId({
+    tokenId: isNum ? target : "",
+    slug: isNum ? "" : target,
+    outcome: String(flags.outcome || "Yes")
+  });
+  const book = await fetchJson(`${CLOB_API}/book?token_id=${encodeURIComponent(resolved.assetId)}`);
+  const side = String(flags.side || "BUY").toUpperCase() === "SELL" ? "SELL" : "BUY";
+  const usdAmt = Number(flags.usd ?? 100);
+  const trueProb = flags.prob !== undefined ? Number(flags.prob) : null;
+  const analysis = analyzeOrderbook(book, { side, usd: usdAmt, trueProb });
+  if (flags.json) {
+    io.log(JSON.stringify({ ok: true, market: resolved.market, ...analysis }, null, 2));
+    return;
+  }
+  if (resolved.market?.question) io.log(`MARKET   ${resolved.market.question}`);
+  io.log(`ASSET    ${analysis.assetId} (${analysis.marketVersion.toUpperCase()}${analysis.negRisk ? " NegRisk" : ""})`);
+  io.log(`EXCHANGE ${analysis.domain.verifyingContract} (domain v${analysis.domain.version}, chain 137)`);
+  io.log(
+    `BOOK     bid=${analysis.bestBid ?? "—"}  ask=${analysis.bestAsk ?? "—"}  spread=${analysis.spread ?? "—"}  tick=${analysis.tickSize}  min=${analysis.minOrderSize}`
+  );
+  io.log(`DEPTH    bids=${usd(analysis.bidDepthUsd)}  asks=${usd(analysis.askDepthUsd)}`);
+  const sim = analysis.simulation;
+  io.log(
+    `FILL     ${sim.side} ${usd(sim.requestedUsd)} -> ${sim.filledShares.toFixed(2)} shares @ VWAP ${sim.vwap ?? "—"} (slip ${sim.slippageBps ?? "—"} bps, est 15bps builder fee $${sim.estBuilderFeeUsd})`
+  );
+  if (analysis.ev) {
+    io.log(
+      `EV/KELLY prob=${(analysis.ev.trueProb * 100).toFixed(1)}%  edge=${analysis.ev.edgePct}%  ROI=${analysis.ev.expectedRoiPct}%  quarter-Kelly=${analysis.ev.quarterKellyPct}%`
+    );
+  }
+}
+
+async function cmdTrade(flags, io) {
+  const prepared = await prepareClobV2Order({
+    tokenId: flags.token || "",
+    slug: flags.slug || "",
+    outcome: String(flags.outcome || "Yes"),
+    side: String(flags.side || "BUY").toUpperCase(),
+    price: Number(flags.price),
+    usd: flags.usd !== undefined ? Number(flags.usd) : null,
+    shares: flags.shares !== undefined ? Number(flags.shares) : null,
+    orderType: String(flags.type || "GTC").toUpperCase(),
+    signatureType: Number(flags["sig-type"] ?? 0),
+    maker: String(flags.maker || ""),
+    builderCode: String(flags["builder-code"] || "")
+  });
+
+  if (!flags.execute) {
+    const out = {
+      ok: true,
+      mode: "dry-run",
+      hint: "Re-run with --execute and POLY_PRIVATE_KEY=<hex> in env to sign locally and submit to Polymarket CLOB V2.",
+      ...prepared
+    };
+    if (flags.json) {
+      io.log(JSON.stringify(out, null, 2));
+    } else {
+      io.log(`CLOB V2 DRY-RUN (${prepared.orderType} ${prepared.amounts.side})`);
+      if (prepared.market?.question) io.log(`Market:       ${prepared.market.question}`);
+      io.log(`Asset ID:     ${prepared.assetId} (${prepared.marketVersion.toUpperCase()})`);
+      io.log(`Exchange:     ${prepared.domain.verifyingContract} (v${prepared.domain.version})`);
+      io.log(`Order:        ${prepared.amounts.shares} shares @ ${prepared.amounts.price} ($${prepared.amounts.notionalUsd})`);
+      io.log(`Builder Code: ${prepared.builder.builderCode} (active=${prepared.builder.builderCodeActive})`);
+      io.log(`Builder Fee:  ${prepared.builder.feeBps} bps (~$${prepared.builder.estBuilderFeeUsd})`);
+      io.log(`\nPass --execute with POLY_PRIVATE_KEY set locally to sign & submit.`);
+    }
+    return;
+  }
+
+  const pk = process.env.POLY_PRIVATE_KEY || "";
+  if (!pk) {
+    throw new Error("POLY_PRIVATE_KEY env var is required when --execute is passed (signed 100% locally).");
+  }
+  const execRes = await executeClobV2Order(prepared, pk);
+  if (flags.json) {
+    io.log(JSON.stringify({ ok: true, mode: "executed", ...execRes, builder: prepared.builder }, null, 2));
+  } else {
+    io.log(`CLOB V2 ORDER SUBMITTED`);
+    io.log(`Signer:   ${execRes.signer}`);
+    io.log(`Builder:  ${prepared.builder.builderCode}`);
+    io.log(`Response: ${JSON.stringify(execRes.result)}`);
+  }
+}
+
+async function cmdBuilder(flags, io) {
+  const cfg = await fetchSharpBuilderConfig();
+  if (flags.json) {
+    io.log(JSON.stringify(cfg, null, 2));
+    return;
+  }
+  io.log(`SHARP POLYMARKET BUILDER CONFIG`);
+  io.log(`Protocol:       ${cfg.protocol} (chain ${cfg.chainId})`);
+  io.log(`Builder Code:   ${cfg.builderCode} (active=${cfg.builderCodeActive})`);
+  io.log(`Fee Schedule:   ${cfg.takerFeeBps} bps taker / ${cfg.makerFeeBps} bps maker`);
+  io.log(`Relayer Signer: ${cfg.remoteRelayerSignerEnabled ? "enabled" : "disabled"}`);
+  io.log(`Perps Builder:  ${cfg.perpsBuilderAddress}`);
+  io.log(`V2 Exchange:    ${cfg.contracts?.v2?.verifyingContract}`);
+}
+
+export async function runCli(argv, io = console) {
+  const { command, positionals, flags } = parseArgs(argv);
+  if (flags.help || command === "help" || command === "--help") {
+    io.log(HELP);
+    return 0;
+  }
+  const runOnce = async () => {
+    if (command === "whales") await cmdWhales(flags, io);
+    else if (command === "clusters") await cmdClusters(flags, io);
+    else if (command === "uma") await cmdUma(flags, io);
+    else if (command === "book") await cmdBook(positionals, flags, io);
+    else if (command === "trade") await cmdTrade(flags, io);
+    else if (command === "builder") await cmdBuilder(flags, io);
+    else throw new Error(`Unknown command "${command}". Run "sharp-poly --help".`);
+  };
+
+  const watchSec = Number(flags.watch || 0);
+  if (watchSec > 0 && ["whales", "clusters", "uma"].includes(command)) {
+    while (true) {
+      await runOnce();
+      io.log(`\n--- refreshing in ${watchSec}s (Ctrl+C to stop) ---\n`);
+      await new Promise((r) => setTimeout(r, Math.max(3, watchSec) * 1000));
+    }
+  } else {
+    await runOnce();
+  }
+  return 0;
+}

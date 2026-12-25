@@ -1,0 +1,49 @@
+{
+  "name": "@moni73/sharp-poly-cli",
+  "version": "1.0.0",
+  "description": "Zero-dependency Polymarket CLOB V2 whale scanner, wallet convergence cluster detector, UMA OracleWatch dispute radar, orderbook EV/Kelly calculator, and non-custodial CLOB V2 order router.",
+  "type": "module",
+  "license": "MIT",
+  "author": "Moni <adityawirawan002>",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/adityawirawan002/sharp-poly-cli.git"
+  },
+  "homepage": "https://sharp.monis.dpdns.org",
+  "bugs": {
+    "url": "https://github.com/adityawirawan002/sharp-poly-cli/issues"
+  },
+  "keywords": [
+    "polymarket",
+    "clob",
+    "clob-v2",
+    "prediction-markets",
+    "whale-tracker",
+    "copy-trading",
+    "uma-oracle",
+    "orderbook",
+    "kelly-criterion",
+    "trading-cli",
+    "builder-code"
+  ],
+  "bin": {
+    "sharp-poly": "./bin/sharp-poly.mjs",
+    "sharp-poly-cli": "./bin/sharp-poly.mjs"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test test/cli.test.mjs",
+    "start": "node bin/sharp-poly.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "publishConfig": {
+    "access": "public"
+  }
+}

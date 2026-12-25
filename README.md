@@ -1,0 +1,66 @@
+# sharp-poly-cli (`@moni73/sharp-poly-cli`)
+
+Zero-dependency Node.js CLI for Polymarket traders, quants, and copy-traders:
+
+- **Live Whale Print Scanner** (`whales`) — scans Polymarket Data API v2 trades for high-notional prints with `--watch` live refresh and `--json` output.
+- **Multi-Wallet Convergence Detector** (`clusters`) — detects 3+ distinct wallets piling into the same outcome within a sliding window.
+- **UMA OracleWatch Dispute Radar** (`uma`) — tracks live `disputed` and `proposed` Optimistic Oracle markets, dispute rounds, UMA bonds, and challenge-window spreads.
+- **CLOB V2 Orderbook Depth, VWAP Slippage & EV/Kelly Calculator** (`book`) — walks real bids/asks for any USD size, computes slippage bps, and calculates edge & quarter-Kelly sizing when given `--prob`.
+- **Non-Custodial CLOB V2 Order Router** (`trade`) — zero-dependency local Keccak-256 + secp256k1 EIP-712 `ClobAuth` & CLOB V2 `Order` signing (`Protocol V2` domain v3 + `CTF` / `NegRisk` domain v2). **Dry-run by default**; private keys (`POLY_PRIVATE_KEY`) never leave your machine.
+
+Web Terminal & Telegram Mini-App: **[sharp.monis.dpdns.org](https://sharp.monis.dpdns.org)** (`https://sharp.monis.dpdns.org/tma`)
+
+## Quick Start
+
+```bash
+# Run directly without installing
+npx @moni73/sharp-poly-cli whales --min-usd 5000 --limit 10
+npx @moni73/sharp-poly-cli clusters --min-wallets 3
+npx @moni73/sharp-poly-cli uma --status disputed
+npx @moni73/sharp-poly-cli book <tokenId-or-market-slug> --usd 250 --prob 0.62
+npx @moni73/sharp-poly-cli builder
+```
+
+Or install globally:
+
+```bash
+npm install -g @moni73/sharp-poly-cli
+sharp-poly --help
+```
+
+## Non-Custodial CLOB V2 Trading
+
+By default, `sharp-poly trade` runs in **safe dry-run mode** and prints the exact CLOB V2 order struct, exchange verifying contract, tick-precision amounts, and transparent builder fee estimate:
+
+```bash
+sharp-poly trade \
+  --slug <market-slug> \
+  --outcome Yes \
+  --side BUY \
+  --price 0.52 \
+  --usd 25 \
+  --type GTC
+```
+
+To sign locally and submit directly to `https://clob.polymarket.com/order`:
+
+```bash
+POLY_PRIVATE_KEY=0x... sharp-poly trade \
+  --slug <market-slug> \
+  --side BUY \
+  --price 0.52 \
+  --usd 25 \
+  --type GTC \
+  --execute
+```
+
+For Polymarket Proxy (`--sig-type 1`) or Safe (`--sig-type 2`) wallets, pass `--maker <polymarket_funder_address>`.
+
+## Transparent Builder Attribution & Security
+
+- **100% Non-Custodial:** All EIP-712 (`ClobAuth` + CLOB V2 `Order`) and L2 HMAC-SHA256 signatures are computed locally using zero third-party packages. No private key is ever transmitted over the network.
+- **Transparent Builder Fee:** Orders routed through `sharp-poly-cli` dynamically attach Sharp's Polymarket CLOB V2 `bytes32` builder code (`15 bps` taker / `5 bps` maker) fetched from `https://sharp.monis.dpdns.org/api/builder/config`. You can inspect it anytime with `sharp-poly builder` or override it via `--builder-code 0x...`.
+
+## License
+
+MIT

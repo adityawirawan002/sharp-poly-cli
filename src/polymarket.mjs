@@ -1,0 +1,623 @@
+/**
+ * Polymarket public API clients (Data API v2, Gamma API, CLOB V2 Orderbook),
+ * whale & multi-wallet convergence engine, UMA OracleWatch radar,
+ * orderbook depth / VWAP / EV / Kelly calculator, and non-custodial CLOB V2 router.
+ */
+import { randomInt } from "node:crypto";
+import dns from "node:dns";
+import net from "node:net";
+import {
+  privateKeyToAddress,
+  signClobAuth,
+  signClobV2Order,
+  signPolymarketL2Hmac
+} from "./crypto.mjs";
+
+try {
+  dns.setDefaultResultOrder("ipv4first");
+  if (typeof net.setDefaultAutoSelectFamily === "function") {
+    net.setDefaultAutoSelectFamily(false);
+  }
+} catch {
+  /* ignore on runtimes without dns ordering */
+}
+
+export const DATA_API_TRADES = "https://data-api.polymarket.com/v2/trades";
+export const GAMMA_API_MARKETS = "https://gamma-api.polymarket.com/markets";
+export const CLOB_API = "https://clob.polymarket.com";
+export const SHARP_API_BASE = "https://sharp.monis.dpdns.org";
+export const ZERO_BYTES32 =
+  "0x0000000000000000000000000000000000000000000000000000000000000000";
+export const BYTES32_RE = /^0x[0-9a-fA-F]{64}$/;
+export const USER_AGENT = "sharp-poly-cli/1.0.0 (+https://sharp.monis.dpdns.org)";
+
+export const POLY_EXCHANGES = Object.freeze({
+  v2: Object.freeze({
+    name: "Polymarket CTF Exchange",
+    version: "3",
+    chainId: 137,
+    verifyingContract: "0xe3333700cA9d93003F00f0F71f8515005F6c00Aa"
+  }),
+  ctf: Object.freeze({
+    name: "Polymarket CTF Exchange",
+    version: "2",
+    chainId: 137,
+    verifyingContract: "0xE111180000d2663C0091e4f400237545B87B996B"
+  }),
+  ctfNegRisk: Object.freeze({
+    name: "Polymarket CTF Exchange",
+    version: "2",
+    chainId: 137,
+    verifyingContract: "0xe2222d279d744050d28e00520010520000310F59"
+  })
+});
+
+export function toNum(value) {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : 0;
+}
+
+export function round2(n) {
+  return Math.round((Number(n) || 0) * 100) / 100;
+}
+
+export function round4(n) {
+  return Math.round((Number(n) || 0) * 10000) / 10000;
+}
+
+export function parseList(value) {
+  if (Array.isArray(value)) return value;
+  if (typeof value !== "string" || !value.trim()) return [];
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function fetchJson(url, { method = "GET", headers = {}, body = null, timeoutMs = 15000, fetchImpl = globalThis.fetch } = {}) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetchImpl(url, {
+      method,
+      headers: {
+        "user-agent": USER_AGENT,
+        accept: "application/json",
+        ...headers
+      },
+      body,
+      signal: ctrl.signal
+    });
+    const text = await res.text();
+    let json = null;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      json = null;
+    }
+    if (!res.ok) {
+      const detail = json?.error || json?.errorMsg || json?.message || text.slice(0, 200);
+      const err = new Error(`HTTP ${res.status} from ${url}: ${detail}`);
+      err.status = res.status;
+      err.body = json ?? text;
+      throw err;
+    }
+    return json;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Live Whale & Convergence Cluster Engine                            */
+/* ------------------------------------------------------------------ */
+
+export function normalizeTrade(raw = {}) {
+  const size = toNum(raw.size);
+  const price = toNum(raw.price);
+  let ts = toNum(raw.timestamp);
+  if (ts > 1e12) ts = Math.floor(ts / 1000);
+  return {
+    wallet: String(raw.proxy_wallet || raw.proxyWallet || "").toLowerCase(),
+    side: String(raw.side || "").toUpperCase() === "SELL" ? "SELL" : "BUY",
+    tokenId: String(raw.token_id || raw.asset || "").trim(),
+    conditionId: String(raw.condition_id || raw.conditionId || "").toLowerCase(),
+    size,
+    price,
+    notionalUsd: round2(size * price),
+    ts,
+    title: String(raw.title || ""),
+    slug: String(raw.slug || ""),
+    outcome: String(raw.outcome || "").trim(),
+    tx: String(raw.transaction_hash || raw.transactionHash || "")
+  };
+}
+
+export async function fetchRecentTrades({ pages = 2, limit = 500, fetchImpl = globalThis.fetch } = {}) {
+  const trades = [];
+  let cursor = "";
+  for (let i = 0; i < pages; i += 1) {
+    const url = new URL(DATA_API_TRADES);
+    url.searchParams.set("limit", String(limit));
+    if (cursor) url.searchParams.set("cursor", cursor);
+    const body = await fetchJson(url.toString(), { fetchImpl });
+    const rows = Array.isArray(body?.data) ? body.data : Array.isArray(body) ? body : [];
+    for (const row of rows) {
+      const t = normalizeTrade(row);
+      if (t.conditionId && t.notionalUsd > 0) trades.push(t);
+    }
+    cursor = body?.pagination?.next_cursor || "";
+    if (!cursor || !rows.length) break;
+  }
+  return trades;
+}
+
+export function detectWhales(trades, { minUsd = 2500, limit = 20 } = {}) {
+  return trades
+    .filter((t) => t.notionalUsd >= minUsd)
+    .sort((a, b) => b.notionalUsd - a.notionalUsd || b.ts - a.ts)
+    .slice(0, limit);
+}
+
+export function detectClusters(trades, { minWallets = 3, windowSeconds = 3600, minTotalUsd = 1000, limit = 15 } = {}) {
+  const groups = new Map();
+  for (const t of trades) {
+    if (!t.wallet || !t.conditionId) continue;
+    const key = `${t.conditionId}:${t.outcome}:${t.side}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(t);
+  }
+
+  const clusters = [];
+  for (const list of groups.values()) {
+    list.sort((a, b) => a.ts - b.ts);
+    let best = null;
+    for (let i = 0; i < list.length; i += 1) {
+      const startTs = list[i].ts;
+      const wallets = new Set();
+      let totalUsd = 0;
+      let weighted = 0;
+      let lastTs = startTs;
+      let tradeCount = 0;
+      for (let j = i; j < list.length; j += 1) {
+        if (list[j].ts - startTs > windowSeconds) break;
+        wallets.add(list[j].wallet);
+        totalUsd += list[j].notionalUsd;
+        weighted += list[j].price * list[j].notionalUsd;
+        lastTs = list[j].ts;
+        tradeCount += 1;
+      }
+      if (wallets.size >= minWallets && totalUsd >= minTotalUsd) {
+        if (!best || wallets.size > best.walletCount || (wallets.size === best.walletCount && totalUsd > best.totalUsd)) {
+          best = {
+            conditionId: list[i].conditionId,
+            tokenId: list[i].tokenId,
+            title: list[i].title,
+            slug: list[i].slug,
+            outcome: list[i].outcome,
+            side: list[i].side,
+            walletCount: wallets.size,
+            tradeCount,
+            totalUsd: round2(totalUsd),
+            avgPrice: totalUsd > 0 ? round4(weighted / totalUsd) : 0,
+            windowSeconds: Math.max(1, lastTs - startTs),
+            lastTs
+          };
+        }
+      }
+    }
+    if (best) clusters.push(best);
+  }
+  clusters.sort((a, b) => b.walletCount - a.walletCount || b.totalUsd - a.totalUsd);
+  return clusters.slice(0, limit);
+}
+
+/* ------------------------------------------------------------------ */
+/* UMA OracleWatch Dispute Radar                                      */
+/* ------------------------------------------------------------------ */
+
+export function normalizeUmaMarket(raw = {}, statusHint = "") {
+  const status = String(raw.umaResolutionStatus || statusHint || "").toLowerCase();
+  if (status !== "disputed" && status !== "proposed") return null;
+  const statuses = parseList(raw.umaResolutionStatuses).map((s) => String(s || "").toLowerCase()).filter(Boolean);
+  const disputeRounds = statuses.filter((s) => s === "disputed").length || (status === "disputed" ? 1 : 0);
+  const proposalCount = statuses.filter((s) => s === "proposed").length || (status === "proposed" ? 1 : 0);
+  const outcomes = parseList(raw.outcomes).map((o) => String(o || ""));
+  const prices = parseList(raw.outcomePrices).map((p) => Math.min(1, Math.max(0, toNum(p))));
+  const yesPrice = prices[0] ?? 0;
+  const noPrice = prices[1] ?? Math.max(0, 1 - yesPrice);
+  const dominantPrice = Math.max(yesPrice, noPrice);
+  const minPrice = Math.min(yesPrice, noPrice);
+  const challengeSpreadPct = status === "proposed" ? round2((1 - dominantPrice) * 100) : round2(minPrice * 100);
+  const volumeUsd = round2(toNum(raw.volumeNum ?? raw.volume24hr));
+  const liquidityUsd = round2(toNum(raw.liquidityNum ?? raw.liquidity));
+  const score = Math.round(
+    Math.min(
+      100,
+      (status === "disputed" ? 35 : 18) +
+        Math.min(disputeRounds, 4) * 7 +
+        Math.max(0, Math.min(17, Math.log10(Math.max(volumeUsd, 1) / 1000) * 4.25)) +
+        Math.max(0, Math.min(8, Math.log10(Math.max(liquidityUsd, 1) / 1000) * 2)) +
+        Math.min(12, challengeSpreadPct * 1.2)
+    )
+  );
+  const positionIds = parseList(raw.positionIds).map((v) => String(v || "").trim()).filter(Boolean);
+  const clobTokenIds = parseList(raw.clobTokenIds).map((v) => String(v || "").trim()).filter(Boolean);
+  return {
+    id: String(raw.id || raw.slug || ""),
+    slug: String(raw.slug || ""),
+    conditionId: String(raw.conditionId || "").toLowerCase(),
+    question: String(raw.question || "Untitled UMA market"),
+    status,
+    disputeRounds,
+    proposalCount,
+    yesPrice: round4(yesPrice),
+    noPrice: round4(noPrice),
+    challengeSpreadPct,
+    disputeScore: score,
+    volumeUsd,
+    liquidityUsd,
+    umaBond: raw.umaBond != null ? round2(toNum(raw.umaBond)) : null,
+    outcomes,
+    tokenIds: positionIds.length ? positionIds : clobTokenIds,
+    url: raw.slug ? `https://polymarket.com/event/${encodeURIComponent(raw.slug)}` : "https://polymarket.com/"
+  };
+}
+
+export async function fetchUmaDisputes({ status = "all", limit = 15, fetchImpl = globalThis.fetch } = {}) {
+  const urls = [];
+  if (status === "all" || status === "disputed") {
+    urls.push([
+      `${GAMMA_API_MARKETS}?limit=50&closed=false&uma_resolution_status=disputed&order=volume24hr&ascending=false`,
+      "disputed"
+    ]);
+  }
+  if (status === "all" || status === "proposed") {
+    urls.push([
+      `${GAMMA_API_MARKETS}?limit=50&closed=false&uma_resolution_status=proposed&order=volume24hr&ascending=false`,
+      "proposed"
+    ]);
+  }
+  const settled = await Promise.allSettled(urls.map(([u]) => fetchJson(u, { fetchImpl })));
+  const seen = new Map();
+  for (let i = 0; i < settled.length; i += 1) {
+    if (settled[i].status !== "fulfilled" || !Array.isArray(settled[i].value)) continue;
+    for (const row of settled[i].value) {
+      const norm = normalizeUmaMarket(row, urls[i][1]);
+      if (norm && !seen.has(norm.id)) seen.set(norm.id, norm);
+    }
+  }
+  return Array.from(seen.values())
+    .sort((a, b) => b.disputeScore - a.disputeScore || b.volumeUsd - a.volumeUsd)
+    .slice(0, limit);
+}
+
+/* ------------------------------------------------------------------ */
+/* Orderbook Depth, VWAP Slippage & EV / Kelly Calculator             */
+/* ------------------------------------------------------------------ */
+
+export function resolveExchangeDomain(book) {
+  if (book && String(book.version || "").toLowerCase() === "v2") {
+    return { marketVersion: "v2", domain: POLY_EXCHANGES.v2 };
+  }
+  return {
+    marketVersion: "ctf",
+    domain: book?.neg_risk ? POLY_EXCHANGES.ctfNegRisk : POLY_EXCHANGES.ctf
+  };
+}
+
+export async function resolveAssetId({ tokenId = "", slug = "", outcome = "Yes", fetchImpl = globalThis.fetch } = {}) {
+  if (tokenId && /^\d{1,90}$/.test(String(tokenId).trim())) {
+    return { assetId: String(tokenId).trim(), market: null };
+  }
+  if (!slug) throw new Error("Provide either a numeric tokenId/positionId or a market --slug.");
+  const url = `${GAMMA_API_MARKETS}?slug=${encodeURIComponent(slug)}&limit=1`;
+  const rows = await fetchJson(url, { fetchImpl });
+  if (!Array.isArray(rows) || !rows.length) {
+    throw new Error(`No Polymarket market found for slug "${slug}".`);
+  }
+  const m = rows[0];
+  const outcomes = parseList(m.outcomes).map((o) => String(o || ""));
+  const posIds = parseList(m.positionIds).map((v) => String(v || "").trim()).filter(Boolean);
+  const clobIds = parseList(m.clobTokenIds).map((v) => String(v || "").trim()).filter(Boolean);
+  const ids = posIds.length ? posIds : clobIds;
+  let idx = outcomes.findIndex((o) => o.toLowerCase() === String(outcome).toLowerCase());
+  if (idx < 0) idx = 0;
+  const assetId = ids[idx] || ids[0];
+  if (!assetId) throw new Error(`Could not resolve tokenId/positionId for slug "${slug}".`);
+  return {
+    assetId,
+    market: {
+      question: String(m.question || ""),
+      slug: String(m.slug || slug),
+      outcomes,
+      tokenIds: ids
+    }
+  };
+}
+
+export function analyzeOrderbook(book, { side = "BUY", usd = 100, trueProb = null, builderFeeBps = 15 } = {}) {
+  const bids = (Array.isArray(book?.bids) ? book.bids : [])
+    .map((b) => ({ price: toNum(b.price), size: toNum(b.size) }))
+    .filter((b) => b.price > 0 && b.size > 0)
+    .sort((a, b) => b.price - a.price);
+  const asks = (Array.isArray(book?.asks) ? book.asks : [])
+    .map((a) => ({ price: toNum(a.price), size: toNum(a.size) }))
+    .filter((a) => a.price > 0 && a.size > 0)
+    .sort((a, b) => a.price - b.price);
+
+  const bestBid = bids[0]?.price ?? null;
+  const bestAsk = asks[0]?.price ?? null;
+  const midpoint = bestBid !== null && bestAsk !== null ? round4((bestBid + bestAsk) / 2) : bestAsk ?? bestBid;
+  const spread = bestBid !== null && bestAsk !== null ? round4(Math.max(0, bestAsk - bestBid)) : null;
+  const bidDepthUsd = round2(bids.slice(0, 15).reduce((acc, b) => acc + b.price * b.size, 0));
+  const askDepthUsd = round2(asks.slice(0, 15).reduce((acc, a) => acc + a.price * a.size, 0));
+
+  const levels = side === "SELL" ? bids : asks;
+  let remUsd = Math.max(0, toNum(usd));
+  let totalShares = 0;
+  let totalUsd = 0;
+  let worstPrice = null;
+  for (const lvl of levels) {
+    if (remUsd <= 0) break;
+    const lvlUsd = lvl.price * lvl.size;
+    const takeUsd = Math.min(remUsd, lvlUsd);
+    const takeShares = takeUsd / lvl.price;
+    totalUsd += takeUsd;
+    totalShares += takeShares;
+    remUsd -= takeUsd;
+    worstPrice = lvl.price;
+  }
+  const vwap = totalShares > 0 ? round4(totalUsd / totalShares) : null;
+  const refPrice = side === "SELL" ? bestBid : bestAsk;
+  const slippageBps =
+    vwap !== null && refPrice
+      ? round2((Math.abs(vwap - refPrice) / refPrice) * 10000)
+      : null;
+  const builderFeeUsd = round4(totalUsd * (builderFeeBps / 10000));
+
+  let ev = null;
+  if (trueProb !== null && trueProb > 0 && trueProb < 1 && vwap && vwap > 0 && vwap < 1) {
+    const effectivePrice = Math.min(0.9999, vwap * (1 + builderFeeBps / 10000));
+    const edge = side === "BUY" ? trueProb - effectivePrice : effectivePrice - trueProb;
+    const evPerDollar = side === "BUY" ? trueProb / effectivePrice - 1 : (1 - trueProb) / (1 - effectivePrice) - 1;
+    const fullKelly =
+      side === "BUY"
+        ? Math.max(0, (trueProb - effectivePrice) / (1 - effectivePrice))
+        : Math.max(0, (effectivePrice - trueProb) / effectivePrice);
+    ev = {
+      trueProb: round4(trueProb),
+      effectivePrice: round4(effectivePrice),
+      edgePct: round2(edge * 100),
+      expectedRoiPct: round2(evPerDollar * 100),
+      fullKellyPct: round2(fullKelly * 100),
+      quarterKellyPct: round2(fullKelly * 25)
+    };
+  }
+
+  const { marketVersion, domain } = resolveExchangeDomain(book);
+  return {
+    assetId: String(book?.asset_id || ""),
+    marketVersion,
+    negRisk: Boolean(book?.neg_risk),
+    tickSize: String(book?.tick_size || "0.01"),
+    minOrderSize: String(book?.min_order_size || "5"),
+    domain,
+    bestBid,
+    bestAsk,
+    midpoint,
+    spread,
+    bidDepthUsd,
+    askDepthUsd,
+    simulation: {
+      side,
+      requestedUsd: round2(usd),
+      filledUsd: round2(totalUsd),
+      filledShares: round4(totalShares),
+      vwap,
+      worstPrice,
+      slippageBps,
+      unfilledUsd: round2(remUsd),
+      estBuilderFeeUsd: builderFeeUsd,
+      builderFeeBps
+    },
+    ev,
+    topBids: bids.slice(0, 5),
+    topAsks: asks.slice(0, 5)
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* CLOB V2 Precision & Non-Custodial Order Builder / Submitter        */
+/* ------------------------------------------------------------------ */
+
+export function tickPrecision(tickSize) {
+  const table = {
+    "0.1": { price: 1, size: 2, amount: 3 },
+    "0.01": { price: 2, size: 2, amount: 4 },
+    "0.005": { price: 3, size: 2, amount: 5 },
+    "0.0025": { price: 4, size: 2, amount: 6 },
+    "0.001": { price: 3, size: 2, amount: 5 },
+    "0.0001": { price: 4, size: 2, amount: 6 }
+  };
+  return table[String(tickSize || "0.01")] || { price: 2, size: 2, amount: 4 };
+}
+
+function floorDecimals(val, decimals) {
+  const f = 10 ** decimals;
+  return Math.floor((Number(val) + 1e-12) * f) / f;
+}
+
+export function computeClobV2Amounts({ side, price, usd = null, shares = null, tickSize = "0.01" }) {
+  const prec = tickPrecision(tickSize);
+  const cleanPrice = floorDecimals(price, prec.price);
+  if (!(cleanPrice > 0 && cleanPrice < 1)) {
+    throw new Error(`Price must be strictly between 0 and 1 (got ${price}).`);
+  }
+  let cleanShares;
+  if (shares !== null && shares !== undefined) {
+    cleanShares = floorDecimals(shares, prec.size);
+  } else if (usd !== null && usd !== undefined) {
+    cleanShares = floorDecimals(Number(usd) / cleanPrice, prec.size);
+  } else {
+    throw new Error("Provide either --usd or --shares.");
+  }
+  if (!(cleanShares > 0)) throw new Error("Order share quantity must be > 0.");
+  const cleanUsd = floorDecimals(cleanShares * cleanPrice, prec.amount);
+  const usdAtomic = String(Math.round(cleanUsd * 1e6));
+  const sharesAtomic = String(Math.round(cleanShares * 1e6));
+  const upperSide = String(side || "BUY").toUpperCase() === "SELL" ? "SELL" : "BUY";
+  return {
+    side: upperSide,
+    price: cleanPrice,
+    shares: cleanShares,
+    notionalUsd: round4(cleanUsd),
+    makerAmount: upperSide === "BUY" ? usdAtomic : sharesAtomic,
+    takerAmount: upperSide === "BUY" ? sharesAtomic : usdAtomic
+  };
+}
+
+export async function fetchSharpBuilderConfig({ baseUrl = SHARP_API_BASE, fetchImpl = globalThis.fetch } = {}) {
+  try {
+    return await fetchJson(`${baseUrl}/api/builder/config`, { fetchImpl, timeoutMs: 8000 });
+  } catch {
+    return {
+      ok: false,
+      protocol: "clob-v2",
+      chainId: 137,
+      builderCode: ZERO_BYTES32,
+      builderCodeActive: false,
+      takerFeeBps: 15,
+      makerFeeBps: 5,
+      remoteRelayerSignerEnabled: false,
+      perpsBuilderAddress: "0x9FEBfE0faE405d8A150E4734bf65B02565B28D3C",
+      contracts: POLY_EXCHANGES
+    };
+  }
+}
+
+export async function prepareClobV2Order({
+  tokenId = "",
+  slug = "",
+  outcome = "Yes",
+  side = "BUY",
+  price,
+  usd = null,
+  shares = null,
+  orderType = "GTC",
+  signatureType = 0,
+  maker = "",
+  signer = "",
+  builderCode = "",
+  fetchImpl = globalThis.fetch
+}) {
+  const resolved = await resolveAssetId({ tokenId, slug, outcome, fetchImpl });
+  const book = await fetchJson(`${CLOB_API}/book?token_id=${encodeURIComponent(resolved.assetId)}`, { fetchImpl });
+  const { marketVersion, domain } = resolveExchangeDomain(book);
+  const amounts = computeClobV2Amounts({
+    side,
+    price,
+    usd,
+    shares,
+    tickSize: book.tick_size || "0.01"
+  });
+  const minOrderSize = toNum(book.min_order_size || 5);
+  if (amounts.shares < minOrderSize) {
+    throw new Error(
+      `Order size ${amounts.shares} shares is below Polymarket minimum (${minOrderSize} shares) for this market.`
+    );
+  }
+  const sharpCfg = await fetchSharpBuilderConfig({ fetchImpl });
+  const chosenCode = BYTES32_RE.test(builderCode)
+    ? builderCode.toLowerCase()
+    : BYTES32_RE.test(sharpCfg.builderCode)
+      ? sharpCfg.builderCode.toLowerCase()
+      : ZERO_BYTES32;
+
+  const salt = randomInt(1, 281474976710655);
+  const timestampMs = String(Date.now());
+  const order = {
+    salt,
+    maker: maker || signer || "0x0000000000000000000000000000000000000000",
+    signer: signer || "0x0000000000000000000000000000000000000000",
+    tokenId: resolved.assetId,
+    makerAmount: amounts.makerAmount,
+    takerAmount: amounts.takerAmount,
+    side: amounts.side,
+    signatureType: Number(signatureType || 0),
+    timestamp: timestampMs,
+    metadata: ZERO_BYTES32,
+    builder: chosenCode,
+    expiration: "0"
+  };
+  const feeBps = orderType === "FAK" ? sharpCfg.takerFeeBps ?? 15 : sharpCfg.makerFeeBps ?? 5;
+  return {
+    assetId: resolved.assetId,
+    market: resolved.market,
+    marketVersion,
+    tickSize: String(book.tick_size || "0.01"),
+    minOrderSize,
+    domain,
+    orderType: String(orderType || "GTC").toUpperCase(),
+    amounts,
+    order,
+    builder: {
+      builderCode: chosenCode,
+      builderCodeActive: chosenCode !== ZERO_BYTES32,
+      feeBps,
+      estBuilderFeeUsd: round4(amounts.notionalUsd * (feeBps / 10000))
+    }
+  };
+}
+
+export async function executeClobV2Order(prepared, privateKeyHex, { fetchImpl = globalThis.fetch } = {}) {
+  const signerAddr = privateKeyToAddress(privateKeyHex);
+  const makerAddr =
+    prepared.order.signatureType === 0 || prepared.order.maker === "0x0000000000000000000000000000000000000000"
+      ? signerAddr
+      : prepared.order.maker;
+
+  const ts = Math.floor(Date.now() / 1000);
+  const l1 = signClobAuth(privateKeyHex, { timestamp: ts, nonce: 0, chainId: 137 });
+  const l1Headers = {
+    POLY_ADDRESS: l1.address,
+    POLY_SIGNATURE: l1.signature,
+    POLY_TIMESTAMP: l1.timestamp,
+    POLY_NONCE: l1.nonce
+  };
+  let creds;
+  try {
+    creds = await fetchJson(`${CLOB_API}/auth/derive-api-key`, { method: "GET", headers: l1Headers, fetchImpl });
+  } catch {
+    creds = await fetchJson(`${CLOB_API}/auth/api-key`, { method: "POST", headers: l1Headers, fetchImpl });
+  }
+
+  const order = { ...prepared.order, maker: makerAddr, signer: signerAddr };
+  const signature = signClobV2Order(privateKeyHex, prepared.domain, order);
+  const bodyObj = {
+    deferExec: false,
+    order: { ...order, signature },
+    orderType: prepared.orderType,
+    owner: creds.apiKey
+  };
+  const wireBody = JSON.stringify(bodyObj);
+  const l2Ts = String(Math.floor(Date.now() / 1000));
+  const l2Sig = signPolymarketL2Hmac(creds.secret, l2Ts, "POST", "/order", wireBody);
+
+  const result = await fetchJson(`${CLOB_API}/order`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      POLY_ADDRESS: signerAddr,
+      POLY_API_KEY: creds.apiKey,
+      POLY_PASSPHRASE: creds.passphrase,
+      POLY_SIGNATURE: l2Sig,
+      POLY_TIMESTAMP: l2Ts
+    },
+    body: wireBody,
+    fetchImpl
+  });
+  return { signer: signerAddr, maker: makerAddr, orderType: prepared.orderType, result };
+}
