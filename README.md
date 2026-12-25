@@ -7,6 +7,7 @@ Zero-dependency Node.js CLI for Polymarket traders, quants, and copy-traders:
 - **UMA OracleWatch Dispute Radar** (`uma`) — tracks live `disputed` and `proposed` Optimistic Oracle markets, dispute rounds, UMA bonds, and challenge-window spreads.
 - **CLOB V2 Orderbook Depth, VWAP Slippage & EV/Kelly Calculator** (`book`) — walks real bids/asks for any USD size, computes slippage bps, and calculates edge & quarter-Kelly sizing when given `--prob`.
 - **Non-Custodial CLOB V2 Order Router** (`trade`) — zero-dependency local Keccak-256 + secp256k1 EIP-712 `ClobAuth` & CLOB V2 `Order` signing (`Protocol V2` domain v3 + `CTF` / `NegRisk` domain v2). **Dry-run by default**; private keys (`POLY_PRIVATE_KEY`) never leave your machine.
+- **Built-in Stdio MCP Server** (`mcp`) — zero-dependency JSON-RPC 2.0 Model Context Protocol server exposing all 5 Polymarket tools (`sharp_scan_whales`, `sharp_scan_clusters`, `sharp_scan_uma_disputes`, `sharp_orderbook_sizing`, `sharp_build_clob_v2_order`) for Claude Desktop, Cursor, Windsurf, and VS Code.
 
 Web Terminal & Telegram Mini-App: **[sharp.monis.dpdns.org](https://sharp.monis.dpdns.org)** (`https://sharp.monis.dpdns.org/tma`)
 
@@ -19,7 +20,32 @@ npx @moni73/sharp-poly-cli clusters --min-wallets 3
 npx @moni73/sharp-poly-cli uma --status disputed
 npx @moni73/sharp-poly-cli book <tokenId-or-market-slug> --usd 250 --prob 0.62
 npx @moni73/sharp-poly-cli builder
+npx @moni73/sharp-poly-cli mcp
 ```
+
+## MCP Server (Claude Desktop, Cursor, VS Code)
+
+**Local stdio MCP (zero dependencies):**
+
+```json
+{
+  "mcpServers": {
+    "sharp-polymarket": {
+      "command": "npx",
+      "args": ["-y", "@moni73/sharp-poly-cli", "mcp"]
+    }
+  }
+}
+```
+
+**Remote Streamable HTTP MCP:** `https://sharp.monis.dpdns.org/mcp` (`/.well-known/mcp.json`)
+
+Exposed tools:
+- `sharp_scan_whales` — Live Polymarket whale print scanner
+- `sharp_scan_clusters` — Multi-wallet convergence signals
+- `sharp_scan_uma_disputes` — UMA Optimistic Oracle dispute radar
+- `sharp_orderbook_sizing` — Live CLOB V2 orderbook depth, VWAP slippage & Quarter-Kelly sizing
+- `sharp_build_clob_v2_order` — Unsigned EIP-712 CLOB V2 Order payload with Sharp's live builderCode (15/5 bps disclosure)
 
 Or install globally:
 

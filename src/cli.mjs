@@ -14,6 +14,7 @@ import {
   prepareClobV2Order,
   resolveAssetId
 } from "./polymarket.mjs";
+import { runStdioMcpServer } from "./mcp.mjs";
 
 const HELP = `sharp-poly — Polymarket CLOB V2 Whale Radar, UMA OracleWatch & Non-Custodial Trader CLI
 
@@ -39,12 +40,15 @@ COMMANDS
 
   builder    Show live Sharp Builder Attribution status, transparent fee schedule (15/5 bps), and CLOB V2 contracts
 
+  mcp        Run zero-dependency JSON-RPC 2.0 stdio MCP server (5 Polymarket tools for Claude, Cursor, VS Code)
+
 EXAMPLES
   npx @moni73/sharp-poly-cli whales --min-usd 5000 --limit 10
   npx @moni73/sharp-poly-cli clusters --min-wallets 3
   npx @moni73/sharp-poly-cli uma --status disputed
   npx @moni73/sharp-poly-cli book <tokenId> --usd 250 --prob 0.62
   npx @moni73/sharp-poly-cli trade --slug <market-slug> --side BUY --price 0.52 --usd 25
+  npx @moni73/sharp-poly-cli mcp
 
 TRANSPARENCY
   100% non-custodial. Private keys (POLY_PRIVATE_KEY) are only used locally when --execute is passed and never leave your machine.
@@ -273,6 +277,10 @@ export async function runCli(argv, io = console) {
   const { command, positionals, flags } = parseArgs(argv);
   if (flags.help || command === "help" || command === "--help") {
     io.log(HELP);
+    return 0;
+  }
+  if (command === "mcp") {
+    await runStdioMcpServer();
     return 0;
   }
   const runOnce = async () => {

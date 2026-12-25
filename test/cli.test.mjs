@@ -21,6 +21,8 @@ import {
   prepareClobV2Order
 } from "../src/polymarket.mjs";
 import { parseArgs, runCli } from "../src/cli.mjs";
+import { MCP_TOOLS, handleMcpMessage, runStdioMcpServer } from "../src/mcp.mjs";
+import { PassThrough } from "node:stream";
 
 test("Keccak-256 matches official Ethereum test vectors", () => {
   assert.equal(
@@ -180,4 +182,157 @@ test("parseArgs and CLI help output work cleanly", async () => {
   const code = await runCli(["--help"], { log: (s) => lines.push(s) });
   assert.equal(code, 0);
   assert.match(lines.join("\n"), /CLOB V2/);
+  assert.match(lines.join("\n"), /sharp-poly mcp|mcp\s+Run zero-dependency/);
+});
+
+test("MCP stdio server exposes all 5 Polymarket tools and executes them with dynamic builder config", async () => {
+  const activeCode = "0xa5fb30003b1d2a747f6bfe19a75976b0ef9641641d351e20ee205c81adad1a88";
+  const now = Math.floor(Date.now() / 1000);
+  const mockFetch = async (url) => {
+    const u = String(url);
+    if (u.includes("/api/builder/config")) {
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          protocol: "clob-v2",
+          chainId: 137,
+          builderCode: activeCode,
+          builderCodeActive: true,
+          takerFeeBps: 15,
+          makerFeeBps: 5
+        }),
+        { status: 200 }
+      );
+    }
+    if (u.includes("data-api.polymarket.com")) {
+      return new Response(
+        JSON.stringify({
+          data: [
+            { proxyWallet: "0x1", side: "BUY", asset: "777", conditionId: "0xc1", size: 8000, price: 0.5, timestamp: now, title: "Test Whale Market", slug: "test-whale", outcome: "Yes" },
+            { proxyWallet: "0x2", side: "BUY", asset: "777", conditionId: "0xc1", size: 3000, price: 0.52, timestamp: now + 30, title: "Test Whale Market", slug: "test-whale", outcome: "Yes" },
+            { proxyWallet: "0x3", side: "BUY", asset: "777", conditionId: "0xc1", size: 3000, price: 0.54, timestamp: now + 60, title: "Test Whale Market", slug: "test-whale", outcome: "Yes" }
+          ],
+          pagination: { has_more: false }
+        }),
+        { status: 200 }
+      );
+    }
+    if (u.includes("uma_resolution_status=")) {
+      return new Response(
+        JSON.stringify([
+          {
+            id: "uma-99",
+            slug: "uma-99",
+            question: "Will UMA resolve Yes?",
+            umaResolutionStatus: "disputed",
+            umaResolutionStatuses: '["proposed","disputed"]',
+            outcomes: '["Yes","No"]',
+            outcomePrices: '["0.60","0.40"]',
+            volumeNum: 200000,
+            liquidityNum: 50000,
+            umaBond: 750
+          }
+        ]),
+        { status: 200 }
+      );
+    }
+    if (u.includes("/book")) {
+      return new Response(
+        JSON.stringify({
+          asset_id: "777",
+          version: "v2",
+          neg_risk: false,
+          tick_size: "0.01",
+          min_order_size: "5",
+          bids: [{ price: "0.49", size: "500" }],
+          asks: [
+            { price: "0.50", size: "100" },
+            { price: "0.52", size: "500" }
+          ]
+        }),
+        { status: 200 }
+      );
+    }
+    return new Response("not found", { status: 404 });
+  };
+
+  const init = await handleMcpMessage({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }, { fetchImpl: mockFetch });
+  assert.equal(init.result.protocolVersion, "2025-03-26");
+  assert.equal(init.result.serverInfo.version, "1.1.0");
+
+  const notif = await handleMcpMessage({ jsonrpc: "2.0", method: "notifications/initialized" }, { fetchImpl: mockFetch });
+  assert.equal(notif, null);
+
+  const list = await handleMcpMessage({ jsonrpc: "2.0", id: 2, method: "tools/list" }, { fetchImpl: mockFetch });
+  assert.equal(list.result.tools.length, 5);
+  assert.deepEqual(
+    list.result.tools.map((t) => t.name),
+    [
+      "sharp_scan_whales",
+      "sharp_scan_clusters",
+      "sharp_scan_uma_disputes",
+      "sharp_orderbook_sizing",
+      "sharp_build_clob_v2_order"
+    ]
+  );
+  assert.equal(MCP_TOOLS.length, 5);
+
+  const whales = await handleMcpMessage(
+    { jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "sharp_scan_whales", arguments: { min_usd: 2500, limit: 5 } } },
+    { fetchImpl: mockFetch }
+  );
+  assert.equal(whales.result.structuredContent.count, 1);
+  assert.equal(whales.result.structuredContent.builder.builderCode, activeCode);
+
+  const clusters = await handleMcpMessage(
+    { jsonrpc: "2.0", id: 4, method: "tools/call", params: { name: "sharp_scan_clusters", arguments: { min_wallets: 3 } } },
+    { fetchImpl: mockFetch }
+  );
+  assert.equal(clusters.result.structuredContent.count, 1);
+  assert.equal(clusters.result.structuredContent.clusters[0].walletCount, 3);
+
+  const uma = await handleMcpMessage(
+    { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "sharp_scan_uma_disputes", arguments: { status: "disputed" } } },
+    { fetchImpl: mockFetch }
+  );
+  assert.equal(uma.result.structuredContent.count, 1);
+  assert.equal(uma.result.structuredContent.opportunities[0].status, "disputed");
+
+  const book = await handleMcpMessage(
+    { jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "sharp_orderbook_sizing", arguments: { tokenId: "777", side: "BUY", usd: 102, true_prob: 0.65 } } },
+    { fetchImpl: mockFetch }
+  );
+  assert.equal(book.result.structuredContent.simulation.filledShares, 200);
+  assert.ok(book.result.structuredContent.ev.quarterKellyPct > 0);
+
+  const order = await handleMcpMessage(
+    {
+      jsonrpc: "2.0",
+      id: 7,
+      method: "tools/call",
+      params: { name: "sharp_build_clob_v2_order", arguments: { tokenId: "777", side: "BUY", price: 0.52, shares: 10, orderType: "FAK" } }
+    },
+    { fetchImpl: mockFetch }
+  );
+  assert.equal(order.result.structuredContent.order.builder, activeCode);
+  assert.equal(order.result.structuredContent.eip712.primaryType, "Order");
+  assert.equal(order.result.structuredContent.eip712.domain.version, "3");
+  assert.match(order.result.structuredContent.builder.disclosure, /15\/5 bps/);
+
+  // Stdio transport round-trip (NDJSON)
+  const inp = new PassThrough();
+  const out = new PassThrough();
+  let collected = "";
+  out.on("data", (c) => {
+    collected += c.toString("utf8");
+  });
+  const serverPromise = runStdioMcpServer({ input: inp, output: out, fetchImpl: mockFetch });
+  inp.write(JSON.stringify({ jsonrpc: "2.0", id: 10, method: "initialize", params: {} }) + "\n");
+  inp.write(JSON.stringify({ jsonrpc: "2.0", id: 11, method: "tools/list" }) + "\n");
+  inp.end();
+  await serverPromise;
+  const lines = collected.trim().split("\n").map((l) => JSON.parse(l));
+  assert.equal(lines.length, 2);
+  assert.equal(lines[0].id, 10);
+  assert.equal(lines[1].result.tools.length, 5);
 });
