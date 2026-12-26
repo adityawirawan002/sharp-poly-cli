@@ -389,7 +389,7 @@ test("MCP stdio server exposes all 11 Polymarket tools and executes them with dy
 
   const init = await handleMcpMessage({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }, { fetchImpl: mockFetch });
   assert.equal(init.result.protocolVersion, "2025-03-26");
-  assert.equal(init.result.serverInfo.version, "1.4.0");
+  assert.equal(init.result.serverInfo.version, "1.4.1");
 
   const notif = await handleMcpMessage({ jsonrpc: "2.0", method: "notifications/initialized" }, { fetchImpl: mockFetch });
   assert.equal(notif, null);

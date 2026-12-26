@@ -1,6 +1,50 @@
 # sharp-poly-cli (`@moni73/sharp-poly-cli`)
 
-Zero-dependency Node.js CLI for Polymarket traders, quants, and copy-traders:
+Zero-dependency Polymarket CLOB V2 CLI & 11-tool MCP server for whale tracking, Polymarket Perps funding/OI (89 markets), wallet copy-trading, UMA OracleWatch disputes, and non-custodial order routing.
+
+- **Live Web Terminal & Telegram Mini-App:** [sharp.monis.dpdns.org](https://sharp.monis.dpdns.org) (`https://sharp.monis.dpdns.org/tma`)
+- **Remote Streamable HTTP MCP:** `https://sharp.monis.dpdns.org/mcp` (`/.well-known/mcp.json`)
+- **Interactive GitHub Pages App:** [adityawirawan002.github.io/sharp-poly-cli](https://adityawirawan002.github.io/sharp-poly-cli/)
+- **Official MCP Registry:** `io.github.adityawirawan002/sharp-polymarket`
+
+## 1-Command Quickstart (`npx`)
+
+```bash
+# Scan live Polymarket whales, Perps funding (OPENAI-USD / Pre-IPO / GPU), or UMA disputes — no install required
+npx -y @moni73/sharp-poly-cli whales --min-usd 5000 --limit 10
+npx -y @moni73/sharp-poly-cli perps --symbol OPENAI-USD
+npx -y @moni73/sharp-poly-cli mcp
+```
+
+## Claude Desktop / Cursor / Windsurf MCP Setup
+
+Paste into `claude_desktop_config.json`, `.cursor/mcp.json`, or Windsurf MCP settings:
+
+```json
+{
+  "mcpServers": {
+    "sharp-polymarket": {
+      "command": "npx",
+      "args": ["-y", "@moni73/sharp-poly-cli", "mcp"]
+    }
+  }
+}
+```
+
+Or connect directly to the zero-install remote Streamable HTTP endpoint:
+
+```json
+{
+  "mcpServers": {
+    "sharp-polymarket": {
+      "type": "streamable-http",
+      "url": "https://sharp.monis.dpdns.org/mcp"
+    }
+  }
+}
+```
+
+## Capabilities
 
 - **Live Whale Print Scanner** (`whales`) — scans Polymarket Data API v2 trades for high-notional prints with `--watch` live refresh and `--json` output.
 - **Top Whales Leaderboard** (`top-whales`) — ranks the top weekly/daily/monthly profitable Polymarket whales with PnL, volume, and wallet addresses.
@@ -12,11 +56,7 @@ Zero-dependency Node.js CLI for Polymarket traders, quants, and copy-traders:
 - **Non-Custodial CLOB V2 Order Router** (`trade`) — zero-dependency local Keccak-256 + secp256k1 EIP-712 `ClobAuth` & CLOB V2 `Order` signing (`Protocol V2` domain v3 + `CTF` / `NegRisk` domain v2). **Dry-run by default**; private keys (`POLY_PRIVATE_KEY`) never leave your machine.
 - **Built-in Stdio MCP Server** (`mcp`) — zero-dependency JSON-RPC 2.0 Model Context Protocol server exposing all **11 Polymarket tools** (100% parity with `https://sharp.monis.dpdns.org/mcp` v2.4.0) for Claude Desktop, Cursor, Windsurf, and VS Code.
 
-Web Terminal & Telegram Mini-App: **[sharp.monis.dpdns.org](https://sharp.monis.dpdns.org)** (`https://sharp.monis.dpdns.org/tma`)
-
-Live GitHub Pages App (Whales, Copy Whales Mirror, UMA Disputes, Live Perps (89) & 1-Click CLI/MCP): **[adityawirawan002.github.io/sharp-poly-cli](https://adityawirawan002.github.io/sharp-poly-cli/)**
-
-## Quick Start
+## All CLI Commands
 
 ```bash
 # Run directly without installing
@@ -32,24 +72,9 @@ npx @moni73/sharp-poly-cli builder
 npx @moni73/sharp-poly-cli mcp
 ```
 
-## MCP Server (Claude Desktop, Cursor, VS Code)
+## Exposed MCP Tools (11 Total)
 
-**Local stdio MCP (zero dependencies):**
-
-```json
-{
-  "mcpServers": {
-    "sharp-polymarket": {
-      "command": "npx",
-      "args": ["-y", "@moni73/sharp-poly-cli", "mcp"]
-    }
-  }
-}
-```
-
-**Remote Streamable HTTP MCP:** `https://sharp.monis.dpdns.org/mcp` (`/.well-known/mcp.json`)
-
-Exposed tools (11 total — full parity with remote `sharp.monis.dpdns.org/mcp` v2.4.0):
+Full parity with remote `https://sharp.monis.dpdns.org/mcp` v2.4.0:
 - `get_sharp_signals` — Free Sharp prediction-market preview feed (top 8 sharp-move & whale-cluster signals)
 - `get_pro_signals` — Full Sharp Pro feed (up to 50 signals with full wallets & filters; requires Sharp Pro key)
 - `get_uma_disputes` — Free OracleWatch UMA optimistic-oracle disputes & proposed resolutions feed

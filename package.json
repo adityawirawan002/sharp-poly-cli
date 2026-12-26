@@ -1,6 +1,6 @@
 {
   "name": "@moni73/sharp-poly-cli",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "mcpName": "io.github.adityawirawan002/sharp-polymarket",
   "description": "Zero-dependency Polymarket CLOB V2 whale scanner, Polymarket Perps funding & OI radar (89 Pre-IPO/GPU/Equity/Crypto markets with per-symbol CLI lookup), wallet convergence cluster detector, UMA OracleWatch dispute radar, orderbook EV/Kelly calculator, non-custodial CLOB V2 order router, and 11-tool stdio MCP server.",
   "type": "module",
@@ -16,6 +16,8 @@
   },
   "keywords": [
     "polymarket",
+    "polymarket-cli",
+    "polymarket-mcp",
     "polymarket-perps",
     "perps",
     "funding-rates",
@@ -30,9 +32,15 @@
     "trading-cli",
     "builder-code",
     "mcp",
+    "mcp-server",
     "model-context-protocol",
     "claude",
-    "cursor"
+    "claude-desktop",
+    "cursor",
+    "cursor-mcp",
+    "windsurf",
+    "ai-agents",
+    "crypto-trading"
   ],
   "bin": {
     "sharp-poly": "bin/sharp-poly.mjs",

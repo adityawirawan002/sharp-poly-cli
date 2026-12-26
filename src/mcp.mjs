@@ -37,7 +37,7 @@ import {
 
 export const MCP_SERVER_INFO = Object.freeze({
   name: "sharp-polymarket",
-  version: "1.4.0"
+  version: "1.4.1"
 });
 
 export const CLOB_V2_EIP712_TYPES = Object.freeze({

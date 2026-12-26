@@ -35,7 +35,7 @@ export const ZERO_BYTES32 =
   "0x0000000000000000000000000000000000000000000000000000000000000000";
 export const BYTES32_RE = /^0x[0-9a-fA-F]{64}$/;
 export const EVM_ADDRESS_RE = /^0x[0-9a-fA-F]{40}$/;
-export const USER_AGENT = "sharp-poly-cli/1.4.0 (+https://sharp.monis.dpdns.org)";
+export const USER_AGENT = "sharp-poly-cli/1.4.1 (+https://sharp.monis.dpdns.org)";
 
 export const POLY_EXCHANGES = Object.freeze({
   v2: Object.freeze({
